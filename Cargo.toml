@@ -1,0 +1,126 @@
+[workspace]
+resolver = "3"
+# core/crates/* 成员按依赖分层组织：
+#   阶段 1: vela-protocol, vela-bus
+#   阶段 2: vela-config, vela-session, vela-tool
+#   阶段 3: vela-model, vela-policy
+#   阶段 4: vela-context
+#   阶段 5: vela-orchestrator
+#   阶段 6: vela-gateway, vela-core
+members = [
+    # --- Core ---
+    "core/crates/vela-protocol",
+    "core/crates/vela-bus",
+    "core/crates/vela-config",
+    "core/crates/vela-session",
+    "core/crates/vela-tool",
+    "core/crates/vela-mcp",
+    "core/crates/vela-skill",
+    "core/crates/vela-model",
+    "core/crates/vela-policy",
+    "core/crates/vela-context",
+    "core/crates/vela-orchestrator",
+    "core/crates/vela-gateway",
+    "core/crates/vela-core",
+    "core/e2e",
+
+    # --- TUI ---
+    "tui",
+]
+
+[workspace.dependencies]
+arc-swap = "1.7"
+bytes = "1.12"
+crossterm = { version = "0.29", features = ["event-stream"] }
+eventsource-stream = "0.2"
+fastrand = "2.5"
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+futures-util = "0.3"
+globset = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ignore = "0.4"
+jsonschema = { version = "0.64", default-features = false }
+memchr = "2.8"
+nucleo-matcher = "0.3.1"
+portable-pty = "0.9"
+process-wrap = { version = "11.0", features = ["tokio1"] }
+pulldown-cmark = "0.13"
+ratatui = { version = "0.30", features = ["crossterm_0_29"] }
+regex = "1.13.2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json", "http2", "gzip"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rmcp = { version = "3.13", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rustix = { version = "1.1", features = ["fs"] }
+schemars = "1.2"
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+similar = "3.1"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+tachyonfx = "0.25"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros", "signal"] }
+tokio-tungstenite = "0.30"
+tokio-util = "0.7"
+toml = "1.0"
+toml_edit = "0.25"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+unicode-segmentation = "1.14"
+unicode-width = "0.2"
+url = "2"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+uuid = { version = "1.29", features = ["v4"] }
+vela-protocol = { path = "core/crates/vela-protocol" }
+vela-bus = { path = "core/crates/vela-bus" }
+vela-config = { path = "core/crates/vela-config" }
+vela-session = { path = "core/crates/vela-session" }
+vela-tool = { path = "core/crates/vela-tool" }
+vela-skill = { path = "core/crates/vela-skill" }
+vela-mcp = { path = "core/crates/vela-mcp" }
+vela-model = { path = "core/crates/vela-model" }
+vela-policy = { path = "core/crates/vela-policy" }
+vela-context = { path = "core/crates/vela-context" }
+vela-orchestrator = { path = "core/crates/vela-orchestrator" }
+vela-gateway = { path = "core/crates/vela-gateway" }
+vela-core = { path = "core/crates/vela-core" }
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+# 基础与严格度组
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# 规模与复杂度约束（阈值由根目录 clippy.toml 控制）
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+too_many_arguments = "warn"
+struct_excessive_bools = "warn"
+
+# 生产可靠性与防阻塞安全
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+undocumented_unsafe_blocks = "deny"
+
+# 按项目风格合理豁免的 pedantic 噪音项
+module_name_repetitions = "allow"

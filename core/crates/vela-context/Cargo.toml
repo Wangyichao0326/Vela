@@ -1,0 +1,22 @@
+[package]
+name = "vela-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+vela-bus = { workspace = true }
+vela-protocol = { workspace = true }
+
+[dev-dependencies]
+vela-session = { workspace = true }
+tempfile = { workspace = true }

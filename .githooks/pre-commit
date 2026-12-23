@@ -1,0 +1,29 @@
+#!/bin/sh
+# 提交前门禁：与 scripts/check.sh 同源，杜绝「本机能过、远端不过」。
+#
+# 默认只跑静态门禁（fmt + clippy + doc，预热后约 1 秒）；
+# 想连测试一起跑：VELA_PRECOMMIT_FULL=1 git commit -m "..."
+#
+# 临时跳过（不推荐，仅在紧急修复时用）：git commit --no-verify
+
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-commit: 找不到 cargo，请确认 rustup 环境在 PATH 中" >&2
+    exit 1
+fi
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+if ! printf '%s\n' "$staged" \
+    | grep -qE '(\.rs$|\.toml$|^scripts/|^justfile|^clippy\.toml|^rustfmt\.toml)'; then
+    echo "pre-commit: 暂存内容不含 Rust/配置改动，跳过门禁"
+    exit 0
+fi
+
+if [ "${VELA_PRECOMMIT_FULL:-0}" = "1" ]; then
+    exec ./scripts/check.sh
+fi
+exec ./scripts/check.sh --fast

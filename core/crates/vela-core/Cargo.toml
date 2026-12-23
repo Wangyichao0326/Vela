@@ -1,0 +1,35 @@
+[package]
+name = "vela-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
+tracing = { workspace = true }
+vela-bus = { workspace = true }
+vela-config = { workspace = true }
+vela-context = { workspace = true }
+vela-gateway = { workspace = true }
+vela-skill.workspace = true
+vela-mcp = { workspace = true }
+vela-model = { workspace = true }
+vela-orchestrator = { workspace = true }
+vela-policy = { workspace = true }
+vela-protocol = { workspace = true }
+vela-session = { workspace = true }
+vela-tool = { workspace = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio-util.workspace = true
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[[test]]
+name = "mcp_stdio"
+harness = false

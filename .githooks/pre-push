@@ -1,0 +1,42 @@
+#!/bin/sh
+# 推送前门禁：提交点只跑静态门禁，测试在推送前补上（全量，预热后约 8 秒）。
+#
+# 两级门禁的分工：
+#   pre-commit  fmt + clippy + doc   （约 1 秒，提交不阻塞）
+#   pre-push    + cargo test 全量     （约 8 秒，保证推出去的代码是可运行的）
+#
+# 跳过（不推荐）：git push --no-verify
+# 手动跑一次     ：git hook run pre-push
+
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-push: 找不到 cargo，请确认 rustup 环境在 PATH 中" >&2
+    exit 1
+fi
+
+# git 通过标准输入传入待推送引用：<local ref> <local sha> <remote ref> <remote sha>。
+# 仅删除分支、或仅推送 tag 时没有需要验证的代码变更，直接放行；
+# 手工调用（无 stdin 数据）视为要求完整校验。
+if [ -t 0 ]; then
+    refs=""
+else
+    refs=$(cat)
+fi
+
+if [ -n "$refs" ]; then
+    pending=$(printf '%s\n' "$refs" | awk '
+        $2 == "0000000000000000000000000000000000000000" { next }
+        $3 ~ /^refs\/tags\// { next }
+        { print }
+    ')
+    if [ -z "$pending" ]; then
+        echo "pre-push: 无代码分支待推送（仅删除分支或推送 tag），跳过门禁"
+        exit 0
+    fi
+fi
+
+exec ./scripts/check.sh

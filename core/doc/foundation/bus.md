@@ -1,0 +1,179 @@
+**English** | [中文](bus.zh.md)
+
+# Bus Module Detailed Design
+
+> This document is the companion module specification to [Overall Architecture Design](../architecture.md) and [Shared Message Contracts and Domain Protocol](./protocol.md). It defines Vela's in-process message bus (`Bus`), static/dynamic `Opcode` management, per-module dual-lane mailboxes, and table-driven dispatch mechanism.
+
+---
+
+## 1. Module Role and Core Principles
+
+`Bus` is the **pure message routing and dispatch foundation** of Vela's single-process kernel. It holds no business logic, retains no business state, performs no cross-process serialization, and spawns no central forwarding thread.
+
+Its design follows four principles:
+
+1. **Dedicated Thread + Dedicated Queue per Module**: Each business module and standalone plugin owns its own OS thread, private state, and bounded mailbox (`PriorityMailbox`). `Bus` itself only maintains a thread-safe shared routing table so sender threads deliver directly to target queues, eliminating central forwarding bottlenecks.
+2. **Fully Message-Driven, End-to-End Non-Blocking**: After sending a message, no module thread **ever blocks waiting for a reply**; it immediately returns to fetch the next message and advances the corresponding state machine only upon receiving a reply or downstream event.
+3. **Dual-Lane Anti-Head-of-Line Blocking**: Each module's mailbox is split into a **High Lane** and a **Normal Lane**, guaranteeing that control-plane messages such as `RunCancel`, shutdown, and plugin unload can always jump the queue for immediate response.
+4. **Table-Driven & Runtime-Pluggable**: Two-level table-lookup dispatch based on a unified `Opcode` supports both compile-time automatic static message mapping and **runtime dynamic `Opcode` generation, registration, and unregistration** by plugins, enabling zero-downtime extension and hot unloading.
+
+---
+
+## 2. Overall Topology and Core Components
+
+```mermaid
+flowchart LR
+    Sender["Sender Module Thread"] -->|"Send Message / Broadcast Event"| Bus["BusHandle (Shared Routing Table, Runtime-Updatable)"]
+
+    Bus -->|"High-Priority: RunCancel / Shutdown"| HQ["High Lane (Bounded, Default 1024)"]
+    Bus -->|"Normal: Cmd / Reply / Event"| NQ["Normal Lane (Bounded, Default 16384)"]
+
+    subgraph Target["Receiver Module / Plugin (Dedicated OS Thread)"]
+        HQ -->|"Dequeue first"| Loop["Non-Blocking Main Loop"]
+        NQ -->|"Dequeue when High Lane is empty"| Loop
+        Loop -->|"Lookup local handler table by Opcode"| Table["DispatchTable: Opcode -> Handler"]
+        Table -->|"Update private state / Dispatch internal worker pool"| State["Exclusive State & Worker Pool"]
+    end
+```
+
+Component Responsibilities:
+
+| Component | Role and Responsibilities | Lifecycle |
+|---|---|---|
+| **`OpcodeRegistry`** | Manages `Opcode` allocation and centrally maintains `id <-> name` (human-readable names) and `TypeId` mappings | Lives with `Bus`; supports runtime dynamic read/write |
+| **`PriorityMailbox`** | Per-module dual-lane bounded queue (High Lane + Normal Lane) | Owned by the corresponding module or plugin |
+| **`DispatchTable`** | Module-local `Opcode -> handler` dispatch table (exclusive to the module's thread, lock-free) | Dynamically mutable at runtime alongside module capabilities |
+| **`BusHandle`** | Lightweight, cloneable communication handle (send commands, broadcast events, dynamically register/unregister own capabilities) | Injected into all core modules and dynamic plugins |
+| **`BusRuntime`** | Manages thread startup/shutdown, dynamic mounting, and global graceful shutdown for core modules and dynamic plugins | Spans process lifecycle |
+
+---
+
+## 3. Core Mechanisms
+
+### 3.1 Static and Dynamic `Opcode` Mechanism
+
+To simultaneously satisfy **table-driven dispatch**, **zero central mega-enum**, and **runtime plugin extensibility**, the system uses a minimal, lightweight `Opcode` as the end-to-end routing key:
+
+```text
+OpcodeKind = Command | Reply | Event | Control
+
+Opcode                       // Lightweight pure value type (Copy, zero heap allocation)
+├── id: u64                  // Globally unique ID (monotonically allocated, never reused after unload)
+└── kind: OpcodeKind         // Message category (Command / Reply / Event / Control)
+```
+
+- **No Strings Carried on Messages**: `Opcode` itself carries only `id` and `kind`, incurring zero string-copy overhead during queue delivery and routing lookups. Human-readable names (such as `"ModelGenerate"` or `"plugin.browser.click"`) are **stored once centrally in `OpcodeRegistry` (maintaining a bidirectional `id <-> name` map)** and looked up only for dynamic plugin name resolution, warning logs, or error messages.
+
+`Opcode` supports two generation paths, completely transparent to the routing layer:
+
+1. **Static Messages (Compile-Time Automatic Type Mapping)**:
+   - Message types in core modules or statically compiled extensions have a unique `TypeId` generated by the compiler.
+   - Upon first registration or lookup in `OpcodeRegistry`, the system automatically binds a globally unique `Opcode` (and records its type name in the `id <-> name` map)—no manual ID assignment, zero collision risk.
+2. **Dynamic Messages (Runtime Creation & Disposal)**:
+   - Dynamically loaded plugins (e.g., runtime-attached external tool bridges or script extensions) can request a runtime `Opcode` from `OpcodeRegistry` using a unique name key (such as `"plugin.<plugin_name>.<action>"`).
+   - **No-ID-Reuse Principle**: Dynamically generated `id`s are allocated monotonically; once a plugin unloads and unregisters, its ID is retired and never reused, preventing stale messages still in flight from being misdelivered to a newly loaded plugin with the same name.
+3. **Paired Request and Reply**:
+   - Each command capability is paired with a "request `Opcode`" and a "reply `Opcode`", used respectively to deliver to the handler and return to the caller.
+4. **External Protocol Boundary Isolation**:
+   - String/numeric interface name mappings for external protocols (such as JSON-RPC or HTTP/WS) are consolidated in the `Gateway` edge module and never leak into kernel `Opcode`s.
+
+---
+
+### 3.2 Per-Module Dual-Lane Mailbox (`PriorityMailbox`)
+
+Each module and standalone plugin owns its receiver end and exposes sender ends to `Bus`.
+
+#### Lane Partitioning
+- **High Lane**: Smaller default capacity (`DEFAULT_HIGH_LANE_CAPACITY = 1024`), dedicated to control-plane messages—such as `RunCancelNotice`, `ShutdownSignal`, plugin unload control commands, and Worker callbacks.
+- **Normal Lane**: Default capacity `DEFAULT_NORMAL_LANE_CAPACITY = 16384` (high-throughput modules can configure a larger capacity via `MailboxConfig::high_throughput`, at least `16384`), preventing high-frequency events from starving regular `Command`s and `Reply`s.
+
+#### Scheduling Rules
+1. **Strict Priority Dequeue**: When the module's main loop fetches a message, it always checks the High Lane first and consumes from the Normal Lane only when the High Lane is empty. When both are empty, the thread sleeps and wakes immediately when a new message arrives on either lane.
+2. **Bounded Enqueue & Backpressure**:
+   - `Command` and `Reply` deliveries support non-blocking or very short enqueue waits; if full and timed out, they immediately return `SystemError::BusError` (backpressure timeout) without ever stalling the sender indefinitely.
+   - High Lane and Normal Lane capacities are independent, preventing regular traffic bursts from blocking cancellation or unload signals.
+
+---
+
+### 3.3 Table-Driven Registration, Dynamic Extension, and Unregistration
+
+The routing system is split into **`Bus`'s global routing table** (read-heavy, concurrency-safe) and **module-local `DispatchTable`** (thread-exclusive, naturally lock-free), supporting runtime additions and removals:
+
+#### 1. Registration (Startup Assembly + Runtime Plugin Mounting)
+- **Inbound Command (1-to-1)**: Binds the command `Opcode` to the current module's mailbox sender and registers the handler in the local `DispatchTable` (specifying High or Normal Lane).
+  - **Uniqueness Guard**: A command `Opcode` may have at most one handler at any time. If already occupied, registration fails immediately; hot-swapping requires unregistering the old handler first (or using an explicit atomic swap primitive).
+- **Async Reply**: Registers the handler for the reply `Opcode` in the caller module's own `DispatchTable`.
+- **Broadcast Subscription (1-to-N)**: Adds the current module's mailbox sender to the subscriber list of the event `Opcode` (automatically deduplicated) and binds the event handler in the local `DispatchTable`.
+
+#### 2. Unregistration (Runtime Plugin Unload / Capability Shutdown)
+When a dynamic plugin unloads, hot-restarts, or a module goes offline, unregistration is supported by **single `Opcode`** or **module/plugin ownership ID**:
+1. **Remove Global Routes**: Immediately removes target entries from `Bus`'s command routing table and event subscription table; subsequent requests to that command immediately receive `NoHandler` rather than entering a dead queue.
+2. **Clean Local Handler Table**: Removes the unregistered `Opcode` handlers from the corresponding module's `DispatchTable`.
+3. **Trigger Internal Shutdown & In-Flight Fallback**: Sends an unload signal to the plugin's High Lane and closes its mailbox. Any unfulfilled `ReplyHandle` automatically sends `BusError` back to the caller's queue upon drop, preventing callers from waiting forever.
+
+#### 3. Non-Blocking Main-Loop Execution Rule
+- After popping a message from the dual-lane mailbox, the module's main loop looks up and executes the handler directly from its local `DispatchTable`.
+- **Synchronous blocking on heavy IO in the main loop is strictly forbidden**: For LLM network requests, subprocess execution, human approval waits, etc., the handler must immediately hand the task and reply handle off to an internal worker pool or async executor, returning to the main loop at once to process the next message.
+
+---
+
+### 3.4 Command and Event Message Flow
+
+#### Command (1-to-1 Request + Async Reply)
+1. **Initiate Request**: The sender attaches trace context and its reply target and invokes the call. The function **returns immediately**, allowing the sender to continue processing messages from its own queue.
+2. **Lookup & Deliver**: `Bus` looks up the target module's mailbox by command `Opcode`, wraps the envelope and reply handle, and enqueues it into the designated priority lane.
+3. **Async Reply**: Upon task completion, the handler sends the result via the reply handle; the result is automatically delivered to the sender's Normal Lane as a "reply `Opcode`", triggering the sender's locally registered reply handler to advance the flow.
+4. **Lost-Reply Fallback**: If the handler drops the reply handle on an abnormal path without replying, dropping the handle automatically sends `SystemError::BusError` back to the sender's queue.
+
+#### Event (1-to-N Broadcast & Tiered Slow-Subscriber Isolation)
+1. **Oblivious Publishing & Event Classification**: `Event`s are classified into two reliability tiers (tagged via `EventDeliveryClass` at subscription or publish time):
+   - **Droppable Streaming Deltas (`DroppableDelta`)**: e.g., `ModelTextDelta`, `ModelThinkingDelta`, `ModelToolCallDelta`;
+   - **Critical State Transitions (`CriticalState`)**: e.g., `RunStarted`, `StepFinished`, `RunFinished`, `RunFailed`, `RunCancelled`, `ApprovalRequired`, `ConfigUpdated`, `SessionTrashChanged`.
+2. **Watermark Reservation & Non-Blocking Delivery**:
+   - `DroppableDelta` is enqueued only when the target subscriber's Normal Lane occupancy is below the **high-watermark threshold (e.g., `75%` capacity)**. At or above the threshold, it is skipped immediately and increments a drop counter, **reserving the top `25%` capacity exclusively for `Command`, `Reply`, and `CriticalState` events** so token-streaming bursts never crowd out terminal or config-change notifications.
+   - `CriticalState` events may use the full Normal Lane capacity (including the reserved region) with non-blocking (or microsecond-level yield) delivery. If delivery still fails because a subscriber is completely wedged, a high-severity warning is logged and the critical-event-drop counter is incremented, relying on consumer reconciliation (e.g., `Gateway` reconnect/resync, `Model`/`Policy`/`Context` self-healing via `config_revision`) for eventual convergence.
+   - Under no circumstances may a slow subscriber block the publisher indefinitely or impact other healthy subscribers.
+
+---
+
+### 3.5 Message Envelope and Cancellation Propagation
+
+All messages flowing through `Bus` are wrapped in `Envelope<T>` as defined in [protocol.md](./protocol.md#L32-L47):
+
+- `MessageMeta`: Contains a unique `message_id` generated by `Bus` upon delivery, propagated `TraceContext` (`session_id` / `root_session_id` / `run_id` / `parent_run_id` / `step_index`), and delivery timestamp.
+- A `Command` may carry a `CancellationToken`, which the handler binds to its internal long-running task. When `RunCancel` arrives on the High Lane, the underlying in-flight request or subprocess can be aborted immediately.
+
+---
+
+## 4. Lifecycle Management (Startup, Dynamic Hot-Plugging, and Graceful Shutdown)
+
+1. **Core Module Startup**: Creates `BusRuntime` and core module threads, completes initial `Opcode` mounting for base capabilities, and starts each module's message-loop thread.
+2. **Dynamic Plugin Mount & Unload**:
+   - **Mount**: The plugin host (or `BusRuntime`) creates a thread and dual-lane mailbox for the new plugin -> allocates/maps dynamic `Opcode`s -> registers routes and subscriptions with `Bus` -> ready to serve.
+   - **Unload**: Unregisters all `Opcode`s and event subscriptions under the plugin -> sends an unload command to the plugin's High Lane -> cancels active tasks and waits for the plugin thread to exit safely.
+3. **Two-Phase Graceful Shutdown**:
+   - **Phase 1 (Stop Ingress & Drain Active Runs)**: Notifies `Gateway` to stop accepting new external requests and sends shutdown signals to `Orchestrator` (and active modules), cancelling in-progress Runs and waiting for all in-flight settlements and final `SessionCommitStep` commits to succeed (**passive storage modules like `Session` do NOT receive `Shutdown` in this phase so final writes are never rejected**).
+   - **Phase 2 (Close Passive Modules & Storage)**: Once `Orchestrator` has fully drained and exited (or the grace timeout is reached), sends `Shutdown` to passive modules such as `Session`, draining write queues, safely closing database connections, and reclaiming all thread resources.
+
+---
+
+## 5. Error Semantics and Observability
+
+### 5.1 Error Classification (Under Tier 2 `SystemError::BusError`)
+
+Errors produced by `Bus`'s routing and delivery layer are infrastructure failures carrying structured sub-reasons for diagnosis:
+
+| Sub-Error Code | Trigger Scenario |
+|---|---|
+| `NoHandler` | No handler is registered for the sent `Opcode`, or the corresponding plugin has been unregistered/unloaded |
+| `OpcodeConflict` | During runtime `Command` registration, the `Opcode` is already held by another live module |
+| `MailboxClosed` | The target module or plugin has shut down and its mailbox receiver is closed |
+| `BackpressureTimeout` | The target lane is full and exceeded the enqueue wait timeout |
+| `ReplyDropped` | The handler unexpectedly dropped its reply handle without replying (e.g., internal task aborted) |
+
+### 5.2 Runtime Observability Metrics
+
+To surface backpressure bottlenecks and violations of the "non-blocking main loop" rule early, `Bus` and the module skeleton include built-in observability:
+
+- **Queue & Routing Metrics**: Current High/Normal Lane queue depth per module, backpressure rejection counts, `DroppableDelta` drop counts, **`CriticalState` delivery-failure warning counts**, active runtime dynamic `Opcode` count, and registration/unregistration logs.
+- **Loop Latency Warnings**: When a single handler invocation on a module's main loop exceeds a threshold (e.g., `10ms`), a warning log is automatically emitted (with the corresponding `Opcode` name), prompting developers to offload heavy logic to an internal worker pool.

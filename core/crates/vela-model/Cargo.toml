@@ -1,0 +1,31 @@
+[package]
+name = "vela-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arc-swap = { workspace = true }
+bytes = { workspace = true }
+eventsource-stream = { workspace = true }
+fastrand = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+vela-bus = { workspace = true }
+vela-protocol = { workspace = true }
+
+[dev-dependencies]
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http-body-util = { workspace = true }
+vela-tool = { workspace = true }
+tokio = { version = "1.54", features = ["net", "rt-multi-thread", "sync", "time", "io-util", "macros"] }

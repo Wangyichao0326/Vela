@@ -1,0 +1,471 @@
+//! Capability micro-contract for the `Session` persistence module.
+
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+use crate::contracts::session_folder::FolderFilter;
+use crate::core::envelope::{Command, Event, Timestamp};
+use crate::core::error::SystemError;
+use crate::core::id::{FolderId, ProfileId, RunId, SessionId, StepIndex, TrashBatchId};
+use crate::domain::conversation::{ConversationMessage, StepRecord, StepStatus};
+use crate::domain::execution::{RunOutcome, RunSummary};
+
+/// Longest title derived from a session's first user message, in characters.
+pub const DERIVED_TITLE_MAX_CHARS: usize = 80;
+
+/// Derives a display title from the first user message of a session.
+///
+/// Takes the first non-empty line, collapses inner whitespace runs into single spaces, and caps
+/// the result at [`DERIVED_TITLE_MAX_CHARS`] with a trailing `…`. Returns `None` for blank input.
+#[must_use]
+pub fn derive_title(first_message: &str) -> Option<String> {
+    let line = first_message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut title: String = collapsed.chars().take(DERIVED_TITLE_MAX_CHARS).collect();
+    if collapsed.chars().count() > DERIVED_TITLE_MAX_CHARS {
+        title.push('…');
+    }
+    Some(title)
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::{DERIVED_TITLE_MAX_CHARS, derive_title};
+
+    #[test]
+    fn derives_the_first_non_empty_line_with_collapsed_whitespace() {
+        assert_eq!(
+            derive_title("\n  \n  帮我把侧边栏  标签\n改成首句  "),
+            Some("帮我把侧边栏 标签".to_owned())
+        );
+        assert_eq!(derive_title("  "), None);
+        assert_eq!(derive_title(""), None);
+    }
+
+    #[test]
+    fn caps_long_messages_with_an_ellipsis() {
+        let long = "字".repeat(DERIVED_TITLE_MAX_CHARS + 5);
+        let title = derive_title(&long).unwrap_or_default();
+        assert_eq!(title.chars().count(), DERIVED_TITLE_MAX_CHARS + 1);
+        assert!(title.ends_with('…'));
+
+        let exact = "a".repeat(DERIVED_TITLE_MAX_CHARS);
+        assert_eq!(derive_title(&exact), Some(exact));
+    }
+}
+
+/// Persistent metadata for a root or single-level sub-agent session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMeta {
+    /// Another local instance owns the current run. This snapshot may become stale.
+    pub busy_elsewhere: bool,
+    /// Immutable session identifier.
+    pub session_id: SessionId,
+    /// Mutable display title.
+    pub title: Option<String>,
+    /// Containing folder (`None` for root or sub-sessions).
+    pub folder_id: Option<FolderId>,
+    /// Top-level root session identifier (`self` for root sessions).
+    pub root_session_id: SessionId,
+    /// Parent session identifier when created for a single-level sub-agent.
+    pub parent_session_id: Option<SessionId>,
+    /// Parent run identifier that spawned this sub-session.
+    pub parent_run_id: Option<RunId>,
+    /// Canonical working directory bound to this session.
+    pub working_directory: PathBuf,
+    /// Optional default profile bound to this session.
+    pub default_profile_id: Option<ProfileId>,
+    /// Next monotonically increasing history sequence number (starting at `1`).
+    pub next_seq: u64,
+    /// Creation timestamp.
+    pub created_at: Timestamp,
+    /// Last modification timestamp.
+    pub updated_at: Timestamp,
+    /// Soft-delete timestamp when inside the trash.
+    pub deleted_at: Option<Timestamp>,
+    /// Batch identifier when trashed with a parent folder.
+    pub trash_batch_id: Option<TrashBatchId>,
+}
+
+/// Monotonically sequenced history entry stored in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// Session-local sequence number (`>= 1`).
+    pub seq: u64,
+    /// Stored history item payload.
+    pub item: HistoryItem,
+}
+
+/// Append-only history item variants persisted per session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryItem {
+    /// User input message starting a run.
+    UserMessage {
+        /// Run identifier triggered by this message.
+        run_id: RunId,
+        /// User message (`role == MessageRole::User`).
+        message: ConversationMessage,
+        /// Persistence timestamp.
+        created_at: Timestamp,
+    },
+    /// Atomic step record (`Assistant` message plus paired `ToolResult` entries).
+    Step(StepRecord),
+    /// Baseline watermark for deterministic observation masking.
+    ObservationMask {
+        /// Highest `seq` covered by this observation mask baseline.
+        masked_until_seq: u64,
+        /// Persistence timestamp.
+        created_at: Timestamp,
+    },
+    /// Compaction summary anchor replacing older history for prompt assembly.
+    Compaction {
+        /// Highest `seq` folded into `summary`.
+        compacted_until_seq: u64,
+        /// Structured handoff summary generated by `Context`.
+        summary: String,
+        /// Persistence timestamp.
+        created_at: Timestamp,
+    },
+}
+
+/// View projection controlling how [`SessionLoad`] filters history entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoadView {
+    /// Latest compaction anchor, subsequent items, and latest post-compaction mask anchor.
+    Effective,
+    /// All user messages and steps for UI/client rendering (ignoring internal mask nodes).
+    Full,
+    /// Unfiltered raw sequence of all history items for auditing and debugging.
+    AuditRaw,
+}
+
+/// Trash visibility scope for listing operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ListScope {
+    /// Only non-deleted active items.
+    #[default]
+    Active,
+    /// Only soft-deleted items currently in the trash.
+    Trashed,
+}
+
+/// Result returned by [`SessionLoad`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLoadResult {
+    /// Private prompt checkpoint, returned only in the effective context view.
+    pub prompt: Option<std::sync::Arc<super::context::SessionPrompt>>,
+    /// Session metadata.
+    pub meta: SessionMeta,
+    /// Highest committed sequence number (`meta.next_seq - 1`, or `0` if empty).
+    pub latest_seq: u64,
+    /// Most recent recorded run summary, if any.
+    pub latest_run: Option<RunSummary>,
+    /// Filtered history entries according to the requested [`LoadView`].
+    pub entries: Vec<HistoryEntry>,
+}
+
+/// Store a prompt checkpoint without consuming a conversation sequence number.
+#[derive(Debug, Clone)]
+pub struct SessionSavePrompt {
+    /// Target session.
+    pub session_id: SessionId,
+    /// Reject a checkpoint computed from stale history.
+    pub expected_seq: u64,
+    /// Frozen prefix and protected extension state.
+    pub prompt: std::sync::Arc<super::context::SessionPrompt>,
+}
+
+impl Command for SessionSavePrompt {
+    type Reply = Result<(), SystemError>;
+}
+
+/// Administrative session/folder operation error (non-run-fatal).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SessionOpError {
+    /// A targeted session is currently executing a run.
+    #[error("session is busy")]
+    Busy,
+    /// Target session was not found.
+    #[error("session not found: {0}")]
+    SessionNotFound(SessionId),
+    /// Target folder was not found.
+    #[error("folder not found: {0}")]
+    FolderNotFound(FolderId),
+    /// Item must be in trash before permanent purge.
+    #[error("cannot purge active item not in trash")]
+    NotInTrash,
+    /// Folder move would create a cycle in the folder hierarchy.
+    #[error("cannot move folder into itself or a descendant")]
+    FolderCycle,
+    /// Duplicate folder name within the same active parent directory.
+    #[error("duplicate folder name {name:?} in parent directory")]
+    DuplicateFolderName {
+        /// Conflicting folder name.
+        name: String,
+    },
+    /// Invalid operation on a sub-session or trashed target.
+    #[error("invalid session operation: {0}")]
+    InvalidOperation(String),
+    /// Underlying storage failure.
+    #[error("storage error: {0}")]
+    StorageError(String),
+}
+
+/// Reserves a root or single-level child session in memory until its first user message.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionCreate {
+    /// Optional human-readable session title.
+    pub title: Option<String>,
+    /// Optional parent folder (ignored/forced to `None` for child sub-sessions).
+    pub folder_id: Option<FolderId>,
+    /// Optional working directory (inherited from parent when `parent_session_id` is set).
+    pub working_directory: Option<PathBuf>,
+    /// Optional default profile bound to this session.
+    pub default_profile_id: Option<ProfileId>,
+    /// Optional parent session for single-level sub-agent sessions.
+    pub parent_session_id: Option<SessionId>,
+    /// Optional parent run identifier when spawned as a sub-agent.
+    pub parent_run_id: Option<RunId>,
+}
+
+impl Command for SessionCreate {
+    type Reply = Result<SessionMeta, SystemError>;
+}
+
+/// Loads session metadata, latest run summary, and filtered history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLoad {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// History projection view.
+    pub view: LoadView,
+    /// Whether to include sessions currently in the trash.
+    pub include_trashed: bool,
+}
+
+impl Command for SessionLoad {
+    type Reply = Result<SessionLoadResult, SystemError>;
+}
+
+/// Paginated query listing sessions ordered by descending `updated_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionList {
+    /// Folder filter.
+    pub folder_id: FolderFilter,
+    /// Active or trashed scope.
+    pub scope: ListScope,
+    /// Whether to include derived sub-sessions.
+    pub include_sub_sessions: bool,
+    /// Page size limit.
+    pub limit: usize,
+    /// Page offset.
+    pub offset: usize,
+}
+
+impl Command for SessionList {
+    type Reply = Result<Vec<SessionMeta>, SystemError>;
+}
+
+/// Renames a session's display title without altering its ID or history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRename {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// New display title.
+    pub title: String,
+}
+
+impl Command for SessionRename {
+    type Reply = Result<SessionMeta, SessionOpError>;
+}
+
+/// Moves a root session into an active folder or back to root (`None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMove {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// Target active folder (`None` for root).
+    pub target_folder_id: Option<FolderId>,
+}
+
+impl Command for SessionMove {
+    type Reply = Result<SessionMeta, SessionOpError>;
+}
+
+/// Stage-1 soft delete moving a session (and derived sub-sessions) to trash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionDelete {
+    /// Target session identifier.
+    pub session_id: SessionId,
+}
+
+impl Command for SessionDelete {
+    type Reply = Result<(), SessionOpError>;
+}
+
+/// Restores a trashed session (falling back to root if its original folder is absent/trashed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRestore {
+    /// Target session identifier.
+    pub session_id: SessionId,
+}
+
+impl Command for SessionRestore {
+    type Reply = Result<SessionMeta, SessionOpError>;
+}
+
+/// Stage-2 permanent deletion of a trashed session and all of its history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPurge {
+    /// Target session identifier.
+    pub session_id: SessionId,
+}
+
+impl Command for SessionPurge {
+    type Reply = Result<(), SessionOpError>;
+}
+
+/// Atomically appends a user message and registers the initial `Running` run summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionAppendUserMessage {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// Run identifier initiated by this message.
+    pub run_id: RunId,
+    /// Optional parent run identifier.
+    pub parent_run_id: Option<RunId>,
+    /// User message (`role == MessageRole::User`).
+    pub message: ConversationMessage,
+}
+
+impl Command for SessionAppendUserMessage {
+    type Reply = Result<u64, SystemError>;
+}
+
+/// Atomically writes or updates a [`StepRecord`] keyed by `(session_id, run_id, step_index)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCommitStep {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// Step record to validate and persist.
+    pub step: StepRecord,
+}
+
+impl Command for SessionCommitStep {
+    type Reply = Result<u64, SystemError>;
+}
+
+/// Persists the terminal outcome of a run before releasing the session lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFinishRun {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// Run identifier.
+    pub run_id: RunId,
+    /// Terminal outcome.
+    pub outcome: RunOutcome,
+}
+
+impl Command for SessionFinishRun {
+    type Reply = Result<(), SystemError>;
+}
+
+/// Appends an observation mask baseline anchor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSaveMask {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// Highest history sequence covered by this mask.
+    pub masked_until_seq: u64,
+}
+
+impl Command for SessionSaveMask {
+    type Reply = Result<u64, SystemError>;
+}
+
+/// Appends a compaction summary anchor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSaveCompaction {
+    /// Target session identifier.
+    pub session_id: SessionId,
+    /// Highest history sequence folded into `summary`.
+    pub compacted_until_seq: u64,
+    /// Structured summary text.
+    pub summary: String,
+}
+
+impl Command for SessionSaveCompaction {
+    type Reply = Result<u64, SystemError>;
+}
+
+/// Trash transition action emitted in [`SessionTrashChanged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionTrashAction {
+    /// Moved to trash.
+    Trashed,
+    /// Restored from trash.
+    Restored,
+    /// Permanently purged.
+    Purged,
+}
+
+/// Broadcast after a new session is created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCreated {
+    /// Newly created session identifier.
+    pub session_id: SessionId,
+    /// Root session identifier.
+    pub root_session_id: SessionId,
+    /// Containing folder, if any.
+    pub folder_id: Option<FolderId>,
+}
+
+impl Event for SessionCreated {}
+
+/// Broadcast after a session is renamed or moved between folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMetaUpdated {
+    /// Updated session identifier.
+    pub session_id: SessionId,
+    /// Updated display title.
+    pub title: Option<String>,
+    /// Updated folder assignment.
+    pub folder_id: Option<FolderId>,
+}
+
+impl Event for SessionMetaUpdated {}
+
+/// Broadcast when a session is trashed, restored, or purged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTrashChanged {
+    /// Affected session identifier.
+    pub session_id: SessionId,
+    /// Transition kind.
+    pub action: SessionTrashAction,
+}
+
+impl Event for SessionTrashChanged {}
+
+/// Broadcast when a finalized (`Complete` or `Cancelled`) step is committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStepCommitted {
+    /// Session identifier.
+    pub session_id: SessionId,
+    /// Run identifier.
+    pub run_id: RunId,
+    /// Step index.
+    pub step_index: StepIndex,
+    /// Assigned history sequence number.
+    pub seq: u64,
+    /// Finalized step status.
+    pub status: StepStatus,
+}
+
+impl Event for SessionStepCommitted {}

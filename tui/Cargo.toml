@@ -1,0 +1,51 @@
+[package]
+name = "vela-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+crossterm = { workspace = true, features = ["osc52"] }
+dunce = "1"
+fastrand = { workspace = true }
+fluent-bundle = { workspace = true }
+futures-util = { workspace = true }
+ignore = { workspace = true }
+nucleo-matcher = { workspace = true }
+opener = "0.9"
+percent-encoding = "2"
+portable-pty = { workspace = true }
+process-wrap = { workspace = true }
+pulldown-cmark = { workspace = true }
+ratatui = { workspace = true }
+serde = { workspace = true }
+syntect = { workspace = true }
+tachyonfx = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }
+url.workspace = true
+vela-core = { workspace = true }
+vela-protocol = { workspace = true }
+
+[dev-dependencies]
+fluent-syntax = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dependencies]
+tokio = { workspace = true, features = ["net"] }
+zeroize = "1.9"
