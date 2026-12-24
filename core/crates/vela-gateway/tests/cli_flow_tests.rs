@@ -284,6 +284,7 @@ fn publish_sample_run_tree(
             report: Some(sample_report().into()),
             output_summary: "ok".to_owned(),
             error_code: None,
+            advisory: None,
         },
     ));
     bus.publish_event(&Envelope::new(

@@ -587,6 +587,7 @@ fn on_tool_finished(
                 report: ev.report,
                 output_summary,
                 error_code: ev.error_code,
+                advisory: ev.advisory,
             };
             return;
         }
@@ -681,6 +682,7 @@ pub(super) fn workspace_card(
                 report: ev.report,
                 output_summary: ev.output_summary,
                 error_code: ev.error_code,
+                advisory: ev.advisory,
             }
         },
         collapsed,

@@ -137,6 +137,7 @@ fn hash_tool_card(item: &TimelineItem, now: Instant, hasher: &mut impl Hasher) {
             report,
             output_summary,
             error_code,
+            advisory,
         } => {
             1_u8.hash(hasher);
             success.hash(hasher);
@@ -144,6 +145,7 @@ fn hash_tool_card(item: &TimelineItem, now: Instant, hasher: &mut impl Hasher) {
             report.hash(hasher);
             output_summary.hash(hasher);
             error_code.hash(hasher);
+            advisory.hash(hasher);
         }
     }
 }

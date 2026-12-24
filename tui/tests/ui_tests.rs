@@ -1551,6 +1551,7 @@ fn markdown_cjk_wrap_streaming_unclosed_fence_and_card_hits() {
             report: None,
             output_summary: "ok".to_owned(),
             error_code: None,
+            advisory: None,
         },
         collapsed: true,
     });
@@ -1718,6 +1719,7 @@ fn assistant_marker_stays_on_first_block_and_labels_later_prose()
                 report: None,
                 output_summary: "clean".to_owned(),
                 error_code: None,
+                advisory: None,
             }),
             VelaEventKind::StepFinished(StepFinished {
                 step_index: StepIndex::FIRST,
@@ -1845,6 +1847,7 @@ fn live_and_reopened_tool_cards_render_summaries_and_hide_discovery()
             report: None,
             output_summary: "Discovered tools".to_owned(),
             error_code: None,
+            advisory: None,
         }),
     ] {
         send(&mut store, kind, now);
@@ -2027,6 +2030,7 @@ fn shell_tool_details_show_the_full_command_before_the_output()
             report: None,
             output_summary: "stdout:\n\x1b[32;1mSHELL_RESULT\x1b[0m".to_owned(),
             error_code: None,
+            advisory: None,
         }),
     ] {
         let _ = handler.handle_at(
@@ -2114,6 +2118,7 @@ fn edit_diff_previews_five_rows_and_toggles_in_place() -> Result<(), Box<dyn std
             }.into()),
             output_summary: "1 committed".to_owned(),
             error_code: None,
+            advisory: None,
         }),
     ] {
         let _ = handler.handle_at(
@@ -2258,6 +2263,7 @@ fn batch_edit_opens_every_operation_instead_of_a_count_summary()
             report: Some(report.into()),
             output_summary: "3/3 committed".to_owned(),
             error_code: None,
+            advisory: None,
         }),
     ] {
         let _ = handler.handle_at(
@@ -3698,6 +3704,7 @@ fn centered_timeline_aligns_with_multiline_composer_cards_and_queue_pill() {
             report: None,
             output_summary: "ok".to_owned(),
             error_code: None,
+            advisory: None,
         },
         collapsed: true,
     });
@@ -3918,6 +3925,7 @@ fn parallel_delegations_update_only_their_own_parent_cards()
             report: None,
             output_summary: "sub-agent cancelled (UserRequested)".into(),
             error_code: Some(ModelErrorCode::ToolCancelled),
+            advisory: None,
         }),
     );
     let end = screen(&store);
@@ -4201,5 +4209,71 @@ fn completed_run_renders_duration_and_tps_footer_in_both_languages()
     let dur_only_text = buffer_all_text(&dur_only_buf);
     assert!(dur_only_text.contains("✓ 1m 15s"));
     assert!(!dur_only_text.contains("tok/s"));
+    Ok(())
+}
+
+#[test]
+fn shell_advisory_renders_an_amber_notice_instead_of_a_red_error()
+-> Result<(), Box<dyn std::error::Error>> {
+    let now = Instant::now();
+    let handler = StateHandler::new();
+    let mut store = AppStore::with_tui_config(TuiConfig::default());
+    store.config.tui_config.ui.language = UiLanguage::English;
+    store.ui_view.scene = SceneState::Workspace;
+    let meta = dummy_meta("shell-advisory", "Shell advisory", ".").ok_or("session metadata")?;
+    let sid = meta.session_id.clone();
+    let run_id = RunId::new("shell-advisory-run")?;
+    let call_id = ToolCallId::new("shell-advisory-call")?;
+    let trace = TraceContext::new()
+        .with_session_id(sid.clone())
+        .with_run_id(run_id.clone());
+    let mut ws = SessionState::from_meta(meta);
+    ws.stream = Some(ActiveStreamBuffer::new(run_id.clone()));
+    store.sessions.active_session_id = Some(sid.clone());
+    store.sessions.session_states.insert(sid, ws);
+
+    for kind in [
+        VelaEventKind::ToolStarted(ToolStarted {
+            tool_call_id: call_id.clone(),
+            tool_name: "shell".to_owned(),
+            risk_level: ToolRiskLevel::Destructive,
+            args_summary: "cat src/lib.rs".to_owned(),
+            command: Some("cat src/lib.rs".to_owned()),
+        }),
+        VelaEventKind::ToolFinished(ToolFinished {
+            tool_call_id: call_id,
+            tool_name: "shell".to_owned(),
+            success: true,
+            report: None,
+            output_summary: "stdout:\npub fn hello() {}\n\n[note: prefer_files]".to_owned(),
+            error_code: None,
+            advisory: Some(vela_protocol::ToolAdvisory::PreferFiles),
+        }),
+    ] {
+        let _ = handler.handle_at(
+            &mut store,
+            StateEvent::CoreEvent(Box::new(VelaEvent {
+                trace: trace.clone(),
+                kind,
+                delivery_class: EventDeliveryClass::default(),
+            })),
+            now,
+        );
+    }
+
+    let mut visual = VisualRuntime::with_seed_and_origin(1, now, ColorDepth::TrueColor);
+    let (buf, _) = render_to_buffer(100, 24, &store, &mut visual, now);
+    let text = buffer_all_text(&buf);
+    assert!(text.contains("notice"), "{text}");
+    assert!(!text.contains("error"), "{text}");
+    let row = (0..buf.area.height)
+        .find(|&row| buffer_row_text(&buf, row).contains("notice"))
+        .ok_or("notice row")?;
+    let dot = find_row_col(&buf, row, "●").ok_or("status dot")?;
+    assert_eq!(
+        buf.cell((dot, row)).map(|cell| cell.fg),
+        Some(Color::Rgb(240, 172, 92)),
+        "an advisory must render amber, not the error red"
+    );
     Ok(())
 }

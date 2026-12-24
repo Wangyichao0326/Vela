@@ -274,6 +274,7 @@ timeline-tool-preview = preview limited
 timeline-tool-failed = failed
 timeline-tool-next = next line
 timeline-tool-error = error
+timeline-tool-advisory = notice
 
 timeline-tool-command = Command
 timeline-tool-output = Output

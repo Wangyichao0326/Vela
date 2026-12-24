@@ -295,6 +295,7 @@ fn append_tool_cards(items: &mut Vec<TimelineItem>, step: &vela_protocol::StepRe
                 (false, message.clone(), Some(*code))
             }
         };
+        let advisory = result.outcome.advisory();
         let output_summary = if call.name == "shell" {
             plain_shell_output(output_summary)
         } else {
@@ -333,6 +334,7 @@ fn append_tool_cards(items: &mut Vec<TimelineItem>, step: &vela_protocol::StepRe
                     report: None,
                     output_summary,
                     error_code,
+                    advisory,
                 }
             },
             collapsed: true,

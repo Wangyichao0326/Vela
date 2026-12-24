@@ -8,6 +8,8 @@ use std::time::Duration;
 use serde_json::json;
 use vela_protocol::{ModelFacingError, ToolOutcome};
 
+use super::Advisory;
+
 pub(super) fn combine_streams(stdout: &str, stderr: &str) -> String {
     let mut combined = String::new();
     for (label, text) in [("stdout", stdout), ("stderr", stderr)] {
@@ -129,6 +131,43 @@ pub(super) fn format_exit_outcome(
          pass `allow_nonzero: true` to receive the output as a success]",
     );
     ModelFacingError::tool_exec_failed(message, false).into()
+}
+
+/// Appends a pre-flight advisory to whatever outcome the command produced.
+///
+/// The advisory rides along instead of replacing the result: the model gets the
+/// output it asked for plus the note that steers the next call.
+pub(super) fn apply_advisory(outcome: ToolOutcome, advisory: Option<&Advisory>) -> ToolOutcome {
+    let Some(advisory) = advisory else {
+        return outcome;
+    };
+    match outcome {
+        ToolOutcome::Success {
+            report,
+            content,
+            metadata,
+        } => ToolOutcome::Success {
+            report,
+            content: append_note(&content, &advisory.note),
+            metadata,
+        }
+        .with_advisory(advisory.kind),
+        ToolOutcome::Error {
+            report,
+            code,
+            message,
+            retryable,
+        } => ToolOutcome::Error {
+            report,
+            code,
+            message: append_note(&message, &advisory.note),
+            retryable,
+        },
+    }
+}
+
+fn append_note(body: &str, note: &str) -> String {
+    format!("{}\n\n{note}", body.trim_end_matches('\n'))
 }
 
 pub(super) fn timeout_message(

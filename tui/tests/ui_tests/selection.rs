@@ -373,6 +373,7 @@ fn file_card(name: &str, report: vela_protocol::FilesystemReport) -> Result<Time
             report: Some(report.into()),
             output_summary: String::new(),
             error_code: None,
+            advisory: None,
         },
         collapsed: false,
     })

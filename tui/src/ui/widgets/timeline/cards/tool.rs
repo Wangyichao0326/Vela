@@ -158,6 +158,14 @@ fn tool_status(
             palette.accent_primary,
             running_label(language, tool_name, child.as_ref()).into_owned(),
         ),
+        ToolCardStatus::Finished {
+            success: true,
+            advisory: Some(_),
+            ..
+        } => (
+            palette.accent_approval,
+            i18n::text(language, "timeline-tool-advisory").into_owned(),
+        ),
         ToolCardStatus::Finished { success: true, .. } => (
             palette.accent_success,
             i18n::text(language, "timeline-tool-done").into_owned(),

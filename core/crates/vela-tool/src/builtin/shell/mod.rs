@@ -21,7 +21,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vela_protocol::{
-    JsonValue, ModelFacingError, ToolExposure, ToolOutcome, ToolRiskLevel, ToolSchema,
+    JsonValue, ModelFacingError, ToolAdvisory, ToolExposure, ToolOutcome, ToolRiskLevel, ToolSchema,
 };
 
 use crate::builtin::{parse_args, resolve_path, schema_for};
@@ -172,12 +172,7 @@ async fn run_action(ctx: &ModeAToolContext, jobs: &ShellJobs, parsed: ShellArgs)
         .into();
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(err) =
-        guard::check_prefer_files(command, &cwd, &ctx.working_directory, &ctx.tool_allowlist)
-    {
-        return err.into();
-    }
+    let advisory = advisory_for(command, &cwd, &ctx.working_directory, &ctx.tool_allowlist);
 
     let paged = vela_protocol::contracts::filesystem::filesystem_enabled(&ctx.tool_allowlist);
     let default_total = if paged {
@@ -197,8 +192,29 @@ async fn run_action(ctx: &ModeAToolContext, jobs: &ShellJobs, parsed: ShellArgs)
             tail_lines: parsed.tail_lines,
         },
         default_total,
+        advisory,
     };
     run_shell_command(ctx, jobs, run).await
+}
+
+/// Pre-flight suggestion for a command that runs anyway: a better-suited route exists,
+/// but the command's own output usually answers the question, so aborting it would only
+/// cost the model a round trip.
+fn advisory_for(
+    command: &str,
+    cwd: &Path,
+    working_directory: &Path,
+    allowlist: &vela_protocol::ToolFilter,
+) -> Option<Advisory> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        guard::check_advisory(command, cwd, working_directory, allowlist)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (command, cwd, working_directory, allowlist);
+        None
+    }
 }
 
 /// Clamps a model-supplied timeout into the ceiling the module already budgeted in `ctx.timeout`.
@@ -263,6 +279,21 @@ struct ShellRun {
     output: OutputOptions,
     /// Captured output ceiling selected from the active profile.
     default_total: usize,
+    /// Pre-flight suggestion appended to the outcome when a better route existed.
+    advisory: Option<Advisory>,
+}
+
+/// Non-blocking suggestion attached to a command that ran anyway.
+///
+/// The guard recognizes a better-suited route (a `files` operation, or a redundant
+/// `cd`). The command still runs: its output is usually what the caller wanted, and
+/// aborting it would cost a round trip to ask the same thing again.
+#[derive(Clone, Debug)]
+pub(super) struct Advisory {
+    /// Stable tag carried into outcome metadata for the UI.
+    pub(super) kind: ToolAdvisory,
+    /// Model-facing note appended after the command output.
+    pub(super) note: String,
 }
 
 struct ShellExecution {
@@ -300,6 +331,7 @@ async fn run_shell_command(ctx: &ModeAToolContext, jobs: &ShellJobs, run: ShellR
     let cancellation = ctx.cancellation.clone();
     let events = ctx.events.clone();
     let job_id = execution_id.clone();
+    let advisory = run.advisory.clone();
     tokio::spawn(async move {
         let execution = ShellExecution {
             cancellation,
@@ -324,17 +356,20 @@ async fn run_shell_command(ctx: &ModeAToolContext, jobs: &ShellJobs, run: ShellR
     let details = state
         .anomaly
         .unwrap_or_else(|| "the shell execution ended without a final status".to_owned());
-    ToolOutcome::Success {
-        report: None,
-        content: format!(
-            "Shell execution {execution_id} is still running and may be stalled. {details} Use shell action `interrupt` with this execution_id to stop it, or action `wait` to let it continue and collect the result."
-        ),
-        metadata: Some(serde_json::json!({
-            "execution_id": execution_id,
-            "state": "suspected_stall",
-            "details": details,
-        })),
-    }
+    format::apply_advisory(
+        ToolOutcome::Success {
+            report: None,
+            content: format!(
+                "Shell execution {execution_id} is still running and may be stalled. {details} Use shell action `interrupt` with this execution_id to stop it, or action `wait` to let it continue and collect the result."
+            ),
+            metadata: Some(serde_json::json!({
+                "execution_id": execution_id,
+                "state": "suspected_stall",
+                "details": details,
+            })),
+        },
+        advisory.as_ref(),
+    )
 }
 
 async fn wait_for_first_notice(mut state: watch::Receiver<JobState>) -> JobState {
@@ -526,7 +561,7 @@ async fn execute_shell_command(run: ShellRun, execution: ShellExecution) -> Tool
     )
     .await;
 
-    match first {
+    let outcome = match first {
         Ok(Ok(status)) => {
             let (stdout, stderr, pipes_drained) = streams.drain().await;
             // The leader is gone, but a child still holds an inherited pipe. Stop any
@@ -546,7 +581,8 @@ async fn execute_shell_command(run: ShellRun, execution: ShellExecution) -> Tool
                 .into()
         }
         Err(abort) => stop_command(&mut child, streams, abort, &run).await,
-    }
+    };
+    format::apply_advisory(outcome, run.advisory.as_ref())
 }
 
 /// Waits for the command against its bounds: the idle window, the budget and the cancellation.
@@ -858,6 +894,7 @@ mod tests {
             allow_nonzero: false,
             output: OutputOptions::default(),
             default_total: ctx.limits.shell_max_output_bytes.min(32 * 1024),
+            advisory: None,
         };
         run_shell_command(ctx, &ShellJobs::default(), run).await
     }

@@ -10,8 +10,8 @@ use crate::core::error::{ModelErrorCode, SystemError};
 use crate::core::id::ToolCallId;
 use crate::core::opcode::Opcode;
 use crate::domain::tool::{
-    JsonValue, ToolArguments, ToolCall, ToolExposure, ToolFilter, ToolOutcome, ToolResult,
-    ToolRiskLevel, ToolSchema,
+    JsonValue, ToolAdvisory, ToolArguments, ToolCall, ToolExposure, ToolFilter, ToolOutcome,
+    ToolResult, ToolRiskLevel, ToolSchema,
 };
 
 pub use summary::{shell_command, summarize_tool_arguments};
@@ -281,6 +281,8 @@ pub struct ToolFinished {
     pub output_summary: String,
     /// Tier 1 error code when `success == false`.
     pub error_code: Option<ModelErrorCode>,
+    /// Non-fatal advisory when the call ran but a better-suited route exists.
+    pub advisory: Option<ToolAdvisory>,
 }
 
 impl ToolFinished {
@@ -305,6 +307,7 @@ impl ToolFinished {
             ToolOutcome::Success { content, .. } => (content, None),
             ToolOutcome::Error { code, message, .. } => (message, Some(*code)),
         };
+        let advisory = outcome.advisory();
         let output_summary = summary::filesystem_result(tool_name, outcome).unwrap_or_else(|| {
             let mut chars = text.chars();
             let mut summary: String = chars.by_ref().take(240).collect();
@@ -320,6 +323,7 @@ impl ToolFinished {
             report: outcome.report().cloned(),
             output_summary,
             error_code,
+            advisory,
         }
     }
 }

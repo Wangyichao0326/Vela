@@ -309,6 +309,8 @@ pub(crate) struct ToolFinishedPayload {
     pub(crate) report: Option<std::sync::Arc<vela_protocol::FilesystemReport>>,
     pub(crate) output_summary: String,
     pub(crate) error_code: Option<ModelErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) advisory: Option<vela_protocol::ToolAdvisory>,
 }
 
 #[derive(Debug, Clone, Serialize)]

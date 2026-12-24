@@ -425,12 +425,18 @@ fn shell_output_controls_bound_output_and_preserve_exit_code() -> Result<(), Box
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn shell_redirects_plain_directory_reads_to_files_when_enabled() -> Result<(), Box<dyn Error>> {
+fn shell_runs_plain_reads_and_attaches_a_prefer_files_advisory() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("shell-guard")?;
     tmp.write_bytes("src/lib.rs", b"pub fn hello_guard() {}\n")?;
     let mut h = start_tool_harness(ToolModuleConfig::new(tmp.path()))?;
 
-    for command in ["cat src/lib.rs", "ls src", "grep -rn hello_guard src"] {
+    // The command still runs, so the model gets its answer plus the hint that steers
+    // the next call instead of paying a round trip for the correction.
+    for (command, expected) in [
+        ("cat src/lib.rs", "hello_guard"),
+        ("ls src", "lib.rs"),
+        ("grep -rn hello_guard src", "hello_guard"),
+    ] {
         let outcome = exec_cmd(
             &h.bus,
             "shell",
@@ -438,11 +444,23 @@ fn shell_redirects_plain_directory_reads_to_files_when_enabled() -> Result<(), B
             ToolFilter::All,
             (None, CancellationToken::new()),
         )?;
-        let ToolOutcome::Error { code, message, .. } = outcome else {
-            return Err(format!("expected `{command}` to redirect, got {outcome:?}").into());
+        let ToolOutcome::Success {
+            content, metadata, ..
+        } = outcome
+        else {
+            return Err(format!("expected `{command}` to run, got {outcome:?}").into());
         };
-        assert_eq!(code, ModelErrorCode::InvalidToolArgs);
-        assert!(message.contains("prefer_files"), "{message}");
+        assert!(content.contains(expected), "{command}: {content}");
+        assert!(content.contains("prefer_files"), "{command}: {content}");
+        assert_eq!(
+            metadata.and_then(|m| {
+                m.get("advisory")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+            }),
+            Some("prefer_files".to_owned()),
+            "{command}"
+        );
     }
 
     let piped = exec_cmd(
@@ -452,11 +470,11 @@ fn shell_redirects_plain_directory_reads_to_files_when_enabled() -> Result<(), B
         ToolFilter::All,
         (None, CancellationToken::new()),
     )?;
-    let ToolOutcome::Error { code, message, .. } = piped else {
-        return Err("expected piped read to redirect, got success".into());
+    let ToolOutcome::Success { content, .. } = piped else {
+        return Err(format!("expected piped read to run, got {piped:?}").into());
     };
-    assert_eq!(code, ModelErrorCode::InvalidToolArgs);
-    assert!(message.contains("prefer_files"), "{message}");
+    assert!(content.contains("stdout:\n1"), "{content}");
+    assert!(content.contains("prefer_files"), "{content}");
 
     let deny_files = exec_cmd(
         &h.bus,
@@ -465,10 +483,15 @@ fn shell_redirects_plain_directory_reads_to_files_when_enabled() -> Result<(), B
         ToolFilter::Deny(vec!["files".to_owned()]),
         (None, CancellationToken::new()),
     )?;
-    let ToolOutcome::Success { content, .. } = deny_files else {
+    let ToolOutcome::Success {
+        content, metadata, ..
+    } = deny_files
+    else {
         return Err(format!("expected cat to run when files is denied, got {deny_files:?}").into());
     };
     assert!(content.contains("hello_guard"), "{content}");
+    assert!(!content.contains("prefer_files"), "{content}");
+    assert_eq!(metadata.and_then(|m| m.get("advisory").cloned()), None);
 
     let report = h
         .runtime

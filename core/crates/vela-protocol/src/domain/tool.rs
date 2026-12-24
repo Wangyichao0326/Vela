@@ -109,6 +109,43 @@ pub struct ToolCall {
     pub arguments: ToolArguments,
 }
 
+/// Non-fatal advisory attached when a tool ran but a better-suited route exists.
+///
+/// The call itself completed: the advisory only steers the next attempt, so it
+/// never turns a result into a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAdvisory {
+    /// A plain workspace listing, read, or search ran through `shell`; `files` fits better.
+    PreferFiles,
+    /// The command prefixed `cd <workspace> &&` even though it already starts there.
+    RedundantCd,
+}
+
+impl ToolAdvisory {
+    /// Stable tag carried in [`ToolOutcome`] metadata and rendered by the UI.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreferFiles => "prefer_files",
+            Self::RedundantCd => "redundant_cd",
+        }
+    }
+
+    /// Parses a tag produced by [`Self::as_str`].
+    #[must_use]
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "prefer_files" => Some(Self::PreferFiles),
+            "redundant_cd" => Some(Self::RedundantCd),
+            _ => None,
+        }
+    }
+}
+
+/// Metadata key carrying a [`ToolAdvisory`] tag inside a successful [`ToolOutcome`].
+pub const ADVISORY_METADATA_KEY: &str = "advisory";
+
 /// Execution outcome of a single tool invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolOutcome {
@@ -155,6 +192,44 @@ impl ToolOutcome {
             }
         }
         self
+    }
+
+    /// Attaches an advisory tag to a successful outcome's metadata.
+    ///
+    /// Failures are left alone: the error already tells the model what went wrong,
+    /// and a suggestion would only blur it.
+    #[must_use]
+    pub fn with_advisory(mut self, advisory: ToolAdvisory) -> Self {
+        let Self::Success { metadata, .. } = &mut self else {
+            return self;
+        };
+        let entry = metadata.get_or_insert_with(|| JsonValue::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = JsonValue::Object(serde_json::Map::new());
+        }
+        if let JsonValue::Object(map) = entry {
+            map.insert(
+                ADVISORY_METADATA_KEY.to_owned(),
+                JsonValue::String(advisory.as_str().to_owned()),
+            );
+        }
+        self
+    }
+
+    /// Advisory the tool attached to a successful outcome, if any.
+    #[must_use]
+    pub fn advisory(&self) -> Option<ToolAdvisory> {
+        let Self::Success {
+            metadata: Some(metadata),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        metadata
+            .get(ADVISORY_METADATA_KEY)?
+            .as_str()
+            .and_then(ToolAdvisory::from_tag)
     }
 
     /// Classify failures without a worker receipt, including crash recovery.

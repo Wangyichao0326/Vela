@@ -31,6 +31,6 @@ pub use domain::model::{
 };
 pub use domain::tool::report::*;
 pub use domain::tool::{
-    JsonSchema, JsonValue, RetentionPolicy, ToolArguments, ToolCall, ToolExposure, ToolFilter,
-    ToolOutcome, ToolResult, ToolRiskLevel, ToolSchema,
+    ADVISORY_METADATA_KEY, JsonSchema, JsonValue, RetentionPolicy, ToolAdvisory, ToolArguments,
+    ToolCall, ToolExposure, ToolFilter, ToolOutcome, ToolResult, ToolRiskLevel, ToolSchema,
 };

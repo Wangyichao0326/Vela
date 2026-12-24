@@ -136,6 +136,7 @@ fn encode_event_kind(kind: &GatewayEventKind) -> (&'static str, serde_json::Valu
                 report: e.report.clone(),
                 output_summary: e.output_summary.clone(),
                 error_code: e.error_code,
+                advisory: e.advisory,
             }),
         ),
         GatewayEventKind::ToolException(e) => (

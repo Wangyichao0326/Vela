@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use vela_protocol::{ModelErrorCode, RunId, StepIndex, ToolCallId, ToolRiskLevel};
+use vela_protocol::{ModelErrorCode, RunId, StepIndex, ToolAdvisory, ToolCallId, ToolRiskLevel};
 
 use crate::contracts::TimelineItemId;
 use crate::state::events::ExecId;
@@ -173,6 +173,8 @@ pub enum ToolCardStatus {
         output_summary: String,
         /// Tier 1 model-facing error code on failure.
         error_code: Option<ModelErrorCode>,
+        /// Non-fatal advisory when the call ran but a better-suited route exists.
+        advisory: Option<ToolAdvisory>,
     },
 }
 

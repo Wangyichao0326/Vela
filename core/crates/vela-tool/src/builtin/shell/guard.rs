@@ -1,7 +1,8 @@
 //! Lightweight pre-flight guard steering plain workspace read/search/list `shell` calls to `files`.
 //!
-//! Plain workspace inspection is redirected to `files`, including commands in pipelines and
-//! command chains. Ambiguous shell syntax is left to the shell.
+//! The guard never blocks a call: plain workspace inspection, including commands in pipelines
+//! and command chains, still runs and carries a [`super::Advisory`] asking for `files` next
+//! time. Ambiguous shell syntax is left to the shell untouched.
 
 use std::fs::File;
 use std::io::Read;
@@ -9,19 +10,21 @@ use std::path::{Component, Path, PathBuf};
 
 use ignore::gitignore::Gitignore;
 use vela_protocol::contracts::filesystem::filesystem_enabled;
-use vela_protocol::{ModelFacingError, ToolFilter};
+use vela_protocol::{ToolAdvisory, ToolFilter};
+
+use super::Advisory;
 
 const MAX_TARGETS: usize = 16;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
-/// Returns a model-facing corrective error when a simple `shell` command duplicates `files`.
-pub(super) fn check_prefer_files(
+/// Returns an advisory when a simple `shell` command duplicates `files` or a redundant `cd`.
+pub(super) fn check_advisory(
     command: &str,
     cwd: &Path,
     working_directory: &Path,
     allowlist: &ToolFilter,
-) -> Option<ModelFacingError> {
+) -> Option<Advisory> {
     if !filesystem_enabled(allowlist) {
         return None;
     }
@@ -35,9 +38,7 @@ pub(super) fn check_prefer_files(
             .is_some_and(|target| is_workspace_root(target, &ws))
         && segments.len() > 1
     {
-        return Some(ModelFacingError::invalid_tool_args(
-            "redundant_cd: shell already runs in the workspace working directory. Remove the leading `cd <workspace> &&` and run the command directly. Set `working_dir` only when a different directory is needed.",
-        ));
+        return Some(redundant_cd_advisory());
     }
     for segment in &segments {
         if let Some((cmd, args)) = unwrap_command(segment)
@@ -55,12 +56,7 @@ pub(super) fn check_prefer_files(
     check_inspection(cmd, &ws, &cwd_rel, args)
 }
 
-fn check_inspection(
-    cmd: &str,
-    ws: &Path,
-    cwd_rel: &Path,
-    args: &[String],
-) -> Option<ModelFacingError> {
+fn check_inspection(cmd: &str, ws: &Path, cwd_rel: &Path, args: &[String]) -> Option<Advisory> {
     match cmd {
         "ls" => check_ls(ws, cwd_rel, args),
         "cat" => check_read_cmd(ws, cwd_rel, args, ReadFlavor::Cat),
@@ -250,7 +246,7 @@ fn split_simple_tokens(input: &str) -> Option<Vec<String>> {
     (!tokens.is_empty()).then_some(tokens)
 }
 
-fn check_ls(ws: &Path, cwd_rel: &Path, args: &[String]) -> Option<ModelFacingError> {
+fn check_ls(ws: &Path, cwd_rel: &Path, args: &[String]) -> Option<Advisory> {
     let targets = parse_plain_targets(args, |arg, _| (arg == "-1").then_some(1))?;
     if targets.len() > MAX_TARGETS {
         return None;
@@ -267,7 +263,7 @@ fn check_ls(ws: &Path, cwd_rel: &Path, args: &[String]) -> Option<ModelFacingErr
             check(raw)?;
         }
     }
-    Some(prefer_files_error(
+    Some(prefer_files_advisory(
         "working directory listing",
         r#"{"ops":[{"id":"list","op":"list","path":"."}]}"#,
     ))
@@ -295,7 +291,7 @@ fn check_read_cmd(
     cwd_rel: &Path,
     args: &[String],
     flavor: ReadFlavor,
-) -> Option<ModelFacingError> {
+) -> Option<Advisory> {
     let targets = parse_plain_targets(args, |arg, next| match flavor {
         ReadFlavor::Cat => (arg == "-n").then_some(1),
         ReadFlavor::Head | ReadFlavor::Tail => parse_line_count_flag(arg, next),
@@ -314,15 +310,13 @@ fn check_read_cmd(
     } else {
         r#"{"ops":[{"id":"read","op":"read","path":"path/to/file"}]}"#
     };
-    Some(prefer_files_error("working-directory file reads", example))
+    Some(prefer_files_advisory(
+        "working-directory file reads",
+        example,
+    ))
 }
 
-fn check_search_cmd(
-    ws: &Path,
-    cwd_rel: &Path,
-    args: &[String],
-    is_rg: bool,
-) -> Option<ModelFacingError> {
+fn check_search_cmd(ws: &Path, cwd_rel: &Path, args: &[String], is_rg: bool) -> Option<Advisory> {
     let mut recursive = is_rg;
     let positionals = parse_plain_targets(args, |arg, _| {
         let flags = arg
@@ -369,7 +363,7 @@ fn check_search_cmd(
             check_target(raw)?;
         }
     }
-    Some(prefer_files_error(
+    Some(prefer_files_advisory(
         "workspace text search",
         r#"{"ops":[{"id":"find","op":"search","path":".","query":"pattern"}]}"#,
     ))
@@ -472,11 +466,24 @@ fn has_nul_prefix(path: &Path) -> Option<bool> {
     Some(buf[..n].contains(&0))
 }
 
-fn prefer_files_error(kind: &str, example: &str) -> ModelFacingError {
-    ModelFacingError::invalid_tool_args(format!(
-        "prefer_files: use `files` instead of `shell` for {kind} (e.g., {example}). \
-         Reserve `shell` for builds, tests, git, pipelines, symlinks, ignored targets, or paths outside the workspace."
-    ))
+fn prefer_files_advisory(kind: &str, example: &str) -> Advisory {
+    Advisory {
+        kind: ToolAdvisory::PreferFiles,
+        note: format!(
+            "[note: prefer_files: use `files` instead of `shell` for {kind} (e.g., {example}). \
+             Reserve `shell` for builds, tests, git, pipelines, symlinks, ignored targets, or paths outside the workspace.]"
+        ),
+    }
+}
+
+fn redundant_cd_advisory() -> Advisory {
+    Advisory {
+        kind: ToolAdvisory::RedundantCd,
+        note: "[note: redundant_cd: shell already runs in the workspace working directory. \
+               Drop the leading `cd <workspace> &&` and run the command directly; set \
+               `working_dir` only to run in a different directory.]"
+            .to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -532,16 +539,12 @@ mod tests {
             "rg -ni needle src",
         ] {
             assert!(
-                check_prefer_files(cmd, root, root, &ToolFilter::All).is_some(),
-                "expected `{cmd}` to redirect to files"
+                check_advisory(cmd, root, root, &ToolFilter::All).is_some(),
+                "expected `{cmd}` to carry a prefer_files advisory"
             );
         }
-        assert!(
-            check_prefer_files("cat lib.rs", &root.join("src"), root, &ToolFilter::All).is_some()
-        );
-        assert!(
-            check_prefer_files("rg needle .", &root.join("src"), root, &ToolFilter::All).is_some()
-        );
+        assert!(check_advisory("cat lib.rs", &root.join("src"), root, &ToolFilter::All).is_some());
+        assert!(check_advisory("rg needle .", &root.join("src"), root, &ToolFilter::All).is_some());
         Ok(())
     }
 
@@ -578,7 +581,7 @@ mod tests {
             "LANG=C grep -rn needle src",
         ] {
             assert!(
-                check_prefer_files(cmd, root, root, &ToolFilter::All).is_none(),
+                check_advisory(cmd, root, root, &ToolFilter::All).is_none(),
                 "expected `{cmd}` to pass through"
             );
         }
@@ -590,17 +593,16 @@ mod tests {
             "cd \"$PWD\" && cargo test".to_owned(),
         ] {
             assert!(
-                check_prefer_files(&cmd, root, root, &ToolFilter::All).is_some(),
-                "expected `{cmd}` to be rejected"
+                check_advisory(&cmd, root, root, &ToolFilter::All).is_some(),
+                "expected `{cmd}` to carry a redundant_cd advisory"
             );
         }
 
         let abs_outside = format!("cat {}", outside_file.display());
-        assert!(check_prefer_files(&abs_outside, root, root, &ToolFilter::All).is_none());
-        assert!(check_prefer_files("ls", outside.path(), root, &ToolFilter::All).is_none());
+        assert!(check_advisory(&abs_outside, root, root, &ToolFilter::All).is_none());
+        assert!(check_advisory("ls", outside.path(), root, &ToolFilter::All).is_none());
         assert!(
-            check_prefer_files("cat lib.rs", &root.join("link_dir"), root, &ToolFilter::All)
-                .is_none()
+            check_advisory("cat lib.rs", &root.join("link_dir"), root, &ToolFilter::All).is_none()
         );
         Ok(())
     }
@@ -610,7 +612,7 @@ mod tests {
         let ws = setup_workspace()?;
         let root = ws.path();
         assert!(
-            check_prefer_files(
+            check_advisory(
                 "cat Cargo.toml",
                 root,
                 root,
@@ -619,9 +621,9 @@ mod tests {
             .is_none()
         );
         let files_and_shell = ToolFilter::Allow(vec!["files".into(), "shell".into()]);
-        assert!(check_prefer_files("cat Cargo.toml", root, root, &files_and_shell).is_some());
-        assert!(check_prefer_files("ls src", root, root, &files_and_shell).is_some());
-        assert!(check_prefer_files("rg needle src", root, root, &files_and_shell).is_some());
+        assert!(check_advisory("cat Cargo.toml", root, root, &files_and_shell).is_some());
+        assert!(check_advisory("ls src", root, root, &files_and_shell).is_some());
+        assert!(check_advisory("rg needle src", root, root, &files_and_shell).is_some());
         Ok(())
     }
 }

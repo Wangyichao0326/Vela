@@ -274,6 +274,7 @@ timeline-tool-preview = 预览受限
 timeline-tool-failed = 失败
 timeline-tool-next = 下一行
 timeline-tool-error = 失败
+timeline-tool-advisory = 提示
 
 timeline-tool-command = 命令
 timeline-tool-output = 输出
