@@ -341,6 +341,58 @@ fn cache_aside_hit_trash_invalidation_and_sub_session_isolation() -> Result<(), 
     Ok(())
 }
 
+/// Directory metadata reports `output == context` for shared-window models. The
+/// output reserve must not claim the whole window: otherwise the fixed prompt and
+/// protected tool definitions cannot fit and assembly fails before any request.
+#[test]
+fn shared_window_model_keeps_room_for_input() -> Result<(), Box<dyn Error>> {
+    const WINDOW: u32 = 1_048_576;
+
+    let mut runtime = BusRuntime::new(BusHandle::new());
+    let sessions = Arc::new(Mutex::new(HashMap::new()));
+    let loads = Arc::new(AtomicUsize::new(0));
+    seed_cache_test_sessions(&sessions)?;
+
+    let models = vec![ModelDescriptor {
+        model_id: "shared-window".to_owned(),
+        provider: "mock".to_owned(),
+        display_name: None,
+        capabilities: ModelCapabilities {
+            context_window: Some(WINDOW),
+            max_output_tokens: Some(WINDOW),
+            ..ModelCapabilities::default()
+        },
+    }];
+    spawn_mock_deps(
+        &mut runtime,
+        Arc::clone(&sessions),
+        Arc::clone(&loads),
+        models,
+    )?;
+    let _handle = spawn_context_module(
+        &mut runtime,
+        ContextModuleConfig::default(),
+        ContextConfig::default(),
+    )?;
+
+    let out = runtime.bus().send_command_wait(
+        assemble_req("root-1", "shared-window", 1, None),
+        Duration::from_secs(2),
+    )??;
+
+    assert_eq!(out.messages.len(), 1);
+    assert!(!out.tools.is_empty(), "protected definitions stay exposed");
+    // The reserve is capped at a quarter of the window.
+    let budget = u64::from(WINDOW) - u64::from(WINDOW / 4);
+    assert_eq!(
+        out.estimated_input_tokens + out.remaining_input_tokens,
+        budget
+    );
+
+    let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(2));
+    Ok(())
+}
+
 fn build_malformed_step(call_id: &ToolCallId) -> StepRecord {
     StepRecord {
         run_id: rid("run-1"),

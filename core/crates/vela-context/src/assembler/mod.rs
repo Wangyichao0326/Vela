@@ -138,17 +138,28 @@ struct PreparedPrompt {
     estimated_tokens: u64,
 }
 
+/// Input and output share one window, so a metadata-derived output reserve may claim
+/// at most this share of it. Directories sometimes report `output == context` for
+/// shared-window models; without the cap that reserve leaves an input budget of zero.
+const MAX_OUTPUT_RESERVE_DIVISOR: u32 = 4;
+
 fn input_budget(input: &AssemblyJobInput, capabilities: &vela_protocol::ModelCapabilities) -> u32 {
     let context_window = capabilities
         .context_window
         .unwrap_or(input.module_config.default_context_window);
+    let derived = capabilities
+        .max_output_tokens
+        .unwrap_or(input.module_config.default_output_reserve_tokens)
+        .min((context_window / MAX_OUTPUT_RESERVE_DIVISOR).max(1));
+    // An explicit profile override is a real request ceiling, not a guess: it is
+    // honoured verbatim so an impossible one fails loudly instead of silently
+    // shrinking the budget it was meant to claim.
     let output_reserve = input
         .request
         .profile
         .model_options
         .max_tokens
-        .or(capabilities.max_output_tokens)
-        .unwrap_or(input.module_config.default_output_reserve_tokens);
+        .unwrap_or(derived);
     context_window.saturating_sub(output_reserve).max(1)
 }
 
