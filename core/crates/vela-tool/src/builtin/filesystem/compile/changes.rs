@@ -1,5 +1,5 @@
 //! Compile mutually exclusive edit modes. Only creation may omit a version.
-use super::{checked_path, parse_error};
+use super::{Reason, checked_path, parse_error};
 use serde::Deserialize;
 use vela_protocol::JsonValue;
 use vela_protocol::contracts::filesystem::{
@@ -39,7 +39,7 @@ const INVALID: &str =
     "invalid_edit: use exactly one of content, edits, literal patch or line range";
 
 impl Part {
-    fn compile(self) -> Result<EditOp, &'static str> {
+    fn compile(self) -> Result<EditOp, Reason> {
         let Self {
             old_text,
             new_text,
@@ -49,7 +49,7 @@ impl Part {
             ignore_trailing_whitespace,
         } = self;
         if new_text.contains('\0') {
-            return Err("invalid_text: NUL is forbidden");
+            return Err("invalid_text: NUL is forbidden".into());
         }
         match (old_text, start_line) {
             (Some(old_text), None)
@@ -77,12 +77,12 @@ impl Part {
                     text: new_text,
                 })
             }
-            _ => Err(INVALID),
+            _ => Err(INVALID.into()),
         }
     }
 }
 
-fn change(input: Input) -> Result<Change, &'static str> {
+fn change(input: Input) -> Result<Change, Reason> {
     let Input {
         line,
         column,
@@ -106,7 +106,7 @@ fn change(input: Input) -> Result<Change, &'static str> {
             || occurrence.is_some()
             || ignore_trailing_whitespace.is_some()
         {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         return match (content, edits) {
             (Some(text), None) if !text.contains('\0') => Ok(Change::Content(text)),
@@ -116,7 +116,7 @@ fn change(input: Input) -> Result<Change, &'static str> {
                     .map(Part::compile)
                     .collect::<Result<_, _>>()?,
             )),
-            _ => Err(INVALID),
+            _ => Err(INVALID.into()),
         };
     }
     let single = Part {
@@ -132,12 +132,12 @@ fn change(input: Input) -> Result<Change, &'static str> {
         return Ok(Change::Sequence(vec![single]));
     }
     let EditOp::Patch(patch) = single else {
-        return Err(INVALID);
+        return Err(INVALID.into());
     };
     let line = line.unwrap_or(0);
     let column = column.unwrap_or(1);
     if line == 0 || column == 0 || occurrence.is_some() || ignore_trailing_whitespace.is_some() {
-        return Err("invalid_anchor: use positive coordinates and exact old_text");
+        return Err("invalid_anchor: use positive coordinates and exact old_text".into());
     }
     Ok(Change::Anchor {
         line,
@@ -150,12 +150,12 @@ fn change(input: Input) -> Result<Change, &'static str> {
 pub(super) fn compile_replacement(
     raw: JsonValue,
     prior: &[FilesystemStep],
-) -> Result<(String, FilesystemOp), &'static str> {
+) -> Result<(String, FilesystemOp), Reason> {
     let mut input: Input = serde_json::from_value(raw)
         .map_err(|error| parse_error(&error, "invalid_edit: check fields and types"))?;
     let path = checked_path(std::mem::take(&mut input.path))?;
     if path.split('/').any(|s| matches!(s, "" | "." | "..")) {
-        return Err("invalid_path: use a normalized working-directory-relative filename");
+        return Err("invalid_path: use a normalized working-directory-relative filename".into());
     }
     let id = std::mem::take(&mut input.id).unwrap_or_else(|| {
         let mut suffix = prior.len() + 1;
@@ -176,28 +176,28 @@ pub(super) fn compile_replacement(
     }) && (version.is_some() || input.content.is_none())
     {
         return Err(
-            "invalid_version: field 'version' must be the 32-character lowercase hex tag from files. Omit only to create",
+            "invalid_version: field 'version' must be the 32-character lowercase hex tag from files. Omit only to create".into(),
         );
     }
     let change = change(input)?;
     let key = filesystem_path_key(std::path::Path::new(&path));
     for step in prior {
         let FilesystemOp::Replace(r) = &step.op else {
-            return Err(INVALID);
+            return Err(INVALID.into());
         };
         let prior_key = filesystem_path_key(std::path::Path::new(&r.path));
         if r.path != path && (key.starts_with(&prior_key) || prior_key.starts_with(&key)) {
-            return Err("conflicting_paths: avoid aliases and file/directory conflicts");
+            return Err("conflicting_paths: avoid aliases and file/directory conflicts".into());
         }
         if r.path == path {
             if r.version != version {
-                return Err("mixed_versions: files again and use one version per file");
+                return Err("mixed_versions: files again and use one version per file".into());
             }
             if !matches!(r.change, Change::Anchor { .. })
                 || !matches!(change, Change::Anchor { .. })
             {
                 return Err(
-                    "duplicate_path: use edits for ordered changes or only original anchors",
+                    "duplicate_path: use edits for ordered changes or only original anchors".into(),
                 );
             }
         }

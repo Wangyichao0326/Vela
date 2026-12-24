@@ -187,3 +187,17 @@ fn token_usage_accumulate_and_event_delivery_classes() {
     };
     assert_eq!(cfg.delivery_class(), EventDeliveryClass::CriticalState);
 }
+
+#[test]
+fn stale_filesystem_stays_generic_but_says_the_call_can_be_retried() {
+    let error = vela_protocol::contracts::filesystem::stale_filesystem();
+    assert_eq!(error.code, ModelErrorCode::ToolExecFailed);
+    assert!(error.retryable);
+    assert!(
+        error.message.contains("stale_filesystem:")
+            && error.message.contains("Retry the same call once")
+            && error.message.contains("nothing was changed"),
+        "{}",
+        error.message
+    );
+}

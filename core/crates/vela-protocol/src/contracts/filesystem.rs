@@ -760,9 +760,18 @@ pub const EDIT_REPORT_TRAILER: &str =
     " C=committed N=uncommitted U=unknown. Inspect first. Do not replay";
 
 /// Fixed, non-disclosing failure for lost authorization context.
+///
+/// The cause stays hidden, the recovery does not: nothing was applied, so the same call
+/// is safe to repeat once. Saying so keeps one stale call from retiring the tool — an
+/// opaque failure is what teaches a model to route around `files` for the rest of a run.
 #[must_use]
 pub fn stale_filesystem() -> ModelFacingError {
-    ModelFacingError::tool_exec_failed("stale_filesystem: restart preflight. No changes made", true)
+    ModelFacingError::tool_exec_failed(
+        "stale_filesystem: the authorization for this call went stale before it ran, so nothing \
+         was changed. Retry the same call once; if it fails again, stop retrying and continue \
+         with another tool.",
+        true,
+    )
 }
 
 /// Internal Orchestrator request for a current run. No model-facing registration.

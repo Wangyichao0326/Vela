@@ -262,7 +262,7 @@ This section lists recommended high-performance Rust implementation choices as c
 
 ### 7.1 Error Attribution
 
-Entry argument errors use Schema locations and constraint info, reporting at most four items. Parse failures do not echo raw JSON or parser diagnostics. Extra-field hints apply only to known core tool parameter names, hiding arbitrary unknown keys and values. Workspace file I/O errors do not echo absolute paths or system exceptions. This constraint applies to error messages; original call arguments still follow the respective storage rules of sessions and events.
+Entry argument errors use Schema locations and constraint info, reporting at most four items. Parse failures list the vocabulary the schema accepts without echoing raw JSON or the rejected values. Extra-field hints apply only to known core tool parameter names, hiding arbitrary unknown keys and values. Workspace file I/O errors do not echo absolute paths or system exceptions. This constraint applies to error messages; original call arguments still follow the respective storage rules of sessions and events.
 
 | Scenario | Error Attribution | Handling |
 |---|---|---|

@@ -184,6 +184,16 @@ fn batch_errors_identify_excess_ops_and_only_echo_valid_labels() -> Result {
         json!([{"path":"a","content":""},{"path":"b","id":"patch","content":null}]),
         "ops[1] id=patch invalid_operation",
     )?;
+    w.rejected(
+        "files",
+        json!([{"id":"find","op":"search","query":"PRIVATE","output":"content"}]),
+        "ops[0] id=find invalid_value: expected one of `matches`, `files`, `count`",
+    )?;
+    w.rejected(
+        "files",
+        json!([{"id":"find","op":"search","query":"PRIVATE","pattern":"PRIVATE"}]),
+        "ops[0] id=find unknown_field: expected one of `id`, `path`, `query`",
+    )?;
     assert!(w.tools.started_events.lock().is_ok_and(|e| e.is_empty()));
     Ok(())
 }

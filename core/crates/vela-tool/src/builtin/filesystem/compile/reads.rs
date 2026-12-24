@@ -1,6 +1,6 @@
 //! Validate and normalize read instructions before authorization.
 use super::super::{pattern, ranges::normalize_ranges};
-use super::{checked_path, parse_error};
+use super::{Reason, checked_path, parse_error};
 use serde::Deserialize;
 use vela_protocol::JsonValue;
 use vela_protocol::contracts::filesystem::{
@@ -56,38 +56,44 @@ enum Input {
     },
 }
 
-fn validate(options: &SearchOptions) -> Result<(), &'static str> {
+fn validate(options: &SearchOptions) -> Result<(), Reason> {
     if let Some(q) = &options.query {
         if q.is_empty()
             || q.len() > 4096
             || q.contains('\0')
             || (!options.multiline && q.contains(['\n', '\r']))
         {
-            return Err("invalid_query: use 1 to 4096 bytes and enable multiline for line breaks");
+            return Err(
+                "invalid_query: use 1 to 4096 bytes and enable multiline for line breaks".into(),
+            );
         }
     } else {
         match options.output {
             SearchOutput::Count => {
-                return Err("missing_query: output=count requires query to count content matches");
+                return Err(
+                    "missing_query: output=count requires query to count content matches".into(),
+                );
             }
             SearchOutput::Matches => {
-                return Err("missing_query: output=matches requires query");
+                return Err("missing_query: output=matches requires query".into());
             }
             SearchOutput::Files if options.regex || options.multiline => {
-                return Err("missing_query: regex and multiline apply only to query");
+                return Err("missing_query: regex and multiline apply only to query".into());
             }
             SearchOutput::Files => {}
         }
     }
     let context = options.context_before.max(options.context_after);
     if context > 0 && options.output != SearchOutput::Matches {
-        return Err("conflicting_context: context_before/context_after require output=matches");
+        return Err(
+            "conflicting_context: context_before/context_after require output=matches".into(),
+        );
     }
     if context > 100 {
-        return Err("invalid_limit: use 0 to 100 lines for context_before/context_after");
+        return Err("invalid_limit: use 0 to 100 lines for context_before/context_after".into());
     }
     if options.max_matches == 0 {
-        return Err("invalid_limit: max_matches must be positive");
+        return Err("invalid_limit: max_matches must be positive".into());
     }
     pattern::parse_glob(options)?;
     pattern::compile_text(options)?;
@@ -98,7 +104,7 @@ pub(super) fn compile_step(
     raw: JsonValue,
     prior: &[FilesystemStep],
     remaining: &mut usize,
-) -> Result<(String, FilesystemOp), &'static str> {
+) -> Result<(String, FilesystemOp), Reason> {
     let input: Input = serde_json::from_value(raw).map_err(|error| {
         parse_error(
             &error,
@@ -116,7 +122,7 @@ pub(super) fn compile_step(
         } => {
             let max_depth = max_depth.unwrap_or(2);
             if !(1..=48).contains(&max_depth) {
-                return Err("invalid_depth: use 1 to 48");
+                return Err("invalid_depth: use 1 to 48".into());
             }
             (
                 id,
@@ -139,20 +145,17 @@ pub(super) fn compile_step(
                 .ok_or("invalid_reference: reference an earlier search")?;
             if !matches!(&prior[search].op,FilesystemOp::Search{options,..} if options.query.is_some())
             {
-                return Err("wrong_reference_type: reference a text search");
+                return Err("wrong_reference_type: reference a text search".into());
             }
             if context > 20 {
-                return Err("invalid_context: use 0 to 20 lines");
+                return Err("invalid_context: use 0 to 20 lines".into());
             }
             (id, FilesystemOp::Context { search, context })
         }
     })
 }
 
-fn compile_read(
-    input: Input,
-    remaining: &mut usize,
-) -> Result<(String, FilesystemOp), &'static str> {
+fn compile_read(input: Input, remaining: &mut usize) -> Result<(String, FilesystemOp), Reason> {
     let Input::Read {
         id,
         path,
@@ -164,16 +167,16 @@ fn compile_read(
         max_bytes,
     } = input
     else {
-        return Err("invalid_read");
+        return Err("invalid_read".into());
     };
     if tail_lines.is_some() && (ranges.is_some() || start_line.is_some() || end_line.is_some()) {
-        return Err("conflicting_ranges: use tail_lines, ranges, or start_line/end_line");
+        return Err("conflicting_ranges: use tail_lines, ranges, or start_line/end_line".into());
     }
     if ranges.is_some() && (start_line.is_some() || end_line.is_some()) {
-        return Err("conflicting_ranges: use ranges or start_line/end_line");
+        return Err("conflicting_ranges: use ranges or start_line/end_line".into());
     }
     if max_lines == Some(0) || max_bytes == Some(0) || tail_lines == Some(0) {
-        return Err("invalid_limit: use positive tail_lines, max_lines and max_bytes");
+        return Err("invalid_limit: use positive tail_lines, max_lines and max_bytes".into());
     }
     let ranges = if tail_lines.is_some() {
         *remaining = remaining
@@ -201,7 +204,7 @@ fn compile_read(
     ))
 }
 
-fn compile_search(input: Input) -> Result<(String, FilesystemOp), &'static str> {
+fn compile_search(input: Input) -> Result<(String, FilesystemOp), Reason> {
     let Input::Search {
         id,
         path,
@@ -217,7 +220,7 @@ fn compile_search(input: Input) -> Result<(String, FilesystemOp), &'static str> 
         context_after,
     } = input
     else {
-        return Err("invalid_search");
+        return Err("invalid_search".into());
     };
     let output = output.unwrap_or(if query.is_some() {
         SearchOutput::Matches

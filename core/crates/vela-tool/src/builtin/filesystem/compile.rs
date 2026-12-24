@@ -15,22 +15,45 @@ mod reads;
 use changes::compile_replacement;
 use reads::compile_step;
 
-fn parse_error(error: &serde_json::Error, context: &'static str) -> &'static str {
+/// Why a plan or operation was rejected, in model-facing text.
+///
+/// Hand-written checks borrow a static string; only a serde rejection owns its text.
+pub(super) type Reason = std::borrow::Cow<'static, str>;
+
+/// Turns a serde rejection into a correction the model can act on in one step.
+///
+/// serde lists the fields or values it accepts but also echoes the rejected one, and tool
+/// errors never repeat caller-supplied text. Keep the accepted vocabulary and drop the echo.
+fn parse_error(error: &serde_json::Error, context: &'static str) -> Reason {
     let message = error.to_string();
-    let Some(field) = message
+    if let Some(field) = message
         .strip_prefix("missing field `")
         .and_then(|message| message.strip_suffix('`'))
-    else {
-        return context;
-    };
-    match field {
-        "id" => "missing_field: required field 'id'",
-        "op" => "missing_field: required field 'op'",
-        "path" => "missing_field: required field 'path'",
-        "from" => "missing_field: required field 'from'",
-        "new_text" => "missing_field: required field 'new_text'",
-        _ => context,
+    {
+        return match field {
+            "id" => "missing_field: required field 'id'".into(),
+            "op" => "missing_field: required field 'op'".into(),
+            "path" => "missing_field: required field 'path'".into(),
+            "from" => "missing_field: required field 'from'".into(),
+            "new_text" => "missing_field: required field 'new_text'".into(),
+            _ => context.into(),
+        };
     }
+    let tag = if message.starts_with("unknown field `") {
+        "unknown_field"
+    } else if message.starts_with("unknown variant `") {
+        "invalid_value"
+    } else if message.starts_with("invalid type: ") {
+        "invalid_type"
+    } else if message.starts_with("invalid value: ") || message.starts_with("invalid length ") {
+        "invalid_value"
+    } else {
+        return context.into();
+    };
+    let Some((_, expected)) = message.rsplit_once(", expected ") else {
+        return context.into();
+    };
+    format!("{tag}: expected {expected}").into()
 }
 
 // Stop size accounting at the ceiling, without creating another copy of the JSON.
@@ -112,7 +135,7 @@ pub(crate) fn compile_filesystem(
         // Keep only a bounded, validated label when consuming the operation's JSON.
         let id = op_id(&raw).map(str::to_owned);
         let (step, issue) = compile_op(raw, edit, &steps, &mut remaining)
-            .map_err(|reason| invalid_op(index, id.as_deref(), reason))?;
+            .map_err(|reason| invalid_op(index, id.as_deref(), &reason))?;
         steps.push(step);
         issues.push(issue);
     }
@@ -207,12 +230,12 @@ fn compile_op(
     edit: bool,
     steps: &[FilesystemStep],
     remaining: &mut usize,
-) -> Result<(FilesystemStep, Option<&'static str>), &'static str> {
+) -> Result<(FilesystemStep, Option<&'static str>), Reason> {
     if !raw.is_object() {
-        return Err("invalid_operation: supply an object");
+        return Err("invalid_operation: supply an object".into());
     }
     if has_null_field(&raw) {
-        return Err("invalid_operation: omit unused fields instead of null");
+        return Err("invalid_operation: omit unused fields instead of null".into());
     }
     if !edit
         && raw
@@ -255,7 +278,8 @@ fn compile_op(
         .to_owned();
     if !valid_id(&workspace) {
         return Err(
-            "invalid_workspace: workspace must use 1 to 32 ASCII letters, digits or underscore",
+            "invalid_workspace: workspace must use 1 to 32 ASCII letters, digits or underscore"
+                .into(),
         );
     }
     if let Some(obj) = raw.as_object_mut() {
@@ -337,10 +361,7 @@ pub(super) fn invalid_windows_name(name: &str) -> bool {
         })
 }
 
-fn invalid_path_step(
-    raw: &JsonValue,
-    prior: &[FilesystemStep],
-) -> Result<FilesystemStep, &'static str> {
+fn invalid_path_step(raw: &JsonValue, prior: &[FilesystemStep]) -> Result<FilesystemStep, Reason> {
     let id = raw
         .get("id")
         .and_then(JsonValue::as_str)
@@ -382,7 +403,7 @@ fn invalid_path_step(
                 context_after: 0,
             },
         },
-        _ => return Err("invalid_operation: expected read, list or search"),
+        _ => return Err("invalid_operation: expected read, list or search".into()),
     };
     checked_step(id, op, prior)
 }
@@ -427,12 +448,14 @@ fn checked_step(
     id: String,
     op: FilesystemOp,
     prior: &[FilesystemStep],
-) -> Result<FilesystemStep, &'static str> {
+) -> Result<FilesystemStep, Reason> {
     if !valid_id(&id) {
-        return Err("invalid_id: field 'id' must use 1 to 32 ASCII letters, digits or underscores");
+        return Err(
+            "invalid_id: field 'id' must use 1 to 32 ASCII letters, digits or underscores".into(),
+        );
     }
     if prior.iter().any(|step| step.id == id) {
-        return Err("duplicate_id: field 'id' must be a unique label");
+        return Err("duplicate_id: field 'id' must be a unique label".into());
     }
     Ok(FilesystemStep {
         id,
@@ -441,10 +464,10 @@ fn checked_step(
     })
 }
 
-fn checked_path(path: String) -> Result<String, &'static str> {
+fn checked_path(path: String) -> Result<String, Reason> {
     if invalid_relative_path(&path) {
         return Err(
-            "invalid_path: supply a literal working-directory-relative path without aliases",
+            "invalid_path: supply a literal working-directory-relative path without aliases".into(),
         );
     }
     #[cfg(windows)]
@@ -523,6 +546,43 @@ mod tests {
             FilesystemOp::WorkspaceAdd { .. }
         ));
         Ok(())
+    }
+
+    #[test]
+    fn serde_rejections_name_the_accepted_values_without_echoing_input() {
+        for (args, reason) in [
+            (
+                json!({"ops":[{"id":"a","op":"search","output":"private"}]}),
+                "invalid_value: expected one of `matches`, `files`, `count`",
+            ),
+            (
+                json!({"ops":[{"id":"a","op":"private"}]}),
+                "invalid_value: expected one of `list`, `search`, `read`, `context`",
+            ),
+            (
+                json!({"ops":[{"id":"a","op":"search","private":1}]}),
+                "unknown_field: expected one of `id`, `path`, `query`",
+            ),
+            (
+                json!({"ops":[{"id":"a","op":"list","private":1}]}),
+                "unknown_field: expected one of `id`, `path`, `max_depth`",
+            ),
+            (
+                json!({"ops":[{"id":"a","op":"list","max_depth":"private"}]}),
+                "invalid_type: expected usize",
+            ),
+            (
+                json!({"ops":[{"id":"a","op":"context","from":"a","context":300}]}),
+                "invalid_value: expected u8",
+            ),
+        ] {
+            let result = check(args, ToolFilter::All);
+            assert!(
+                matches!(result, Err(ref e) if e.code == ModelErrorCode::InvalidToolArgs &&
+                    e.retryable && e.message.contains(reason) && !e.message.contains("private")),
+                "{reason}: {result:?}"
+            );
+        }
     }
 
     #[test]
