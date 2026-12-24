@@ -481,6 +481,22 @@ fn spawn_test_peers(
     (evt_rx, signal_rx)
 }
 
+/// Waits for state that another module's thread updates: control notices and events
+/// travel through separate mailboxes, so a notice can land after the event it follows.
+fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if ready() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn recv_evt<F>(rx: &mpsc::Receiver<ObservedEvt>, pred: F) -> ObservedEvt
 where
     F: Fn(&ObservedEvt) -> bool,
@@ -832,13 +848,15 @@ fn pre_tool_cancel_discards_draft_and_forwards_cancel_notice() {
             .unwrap_or_else(|e| unreachable!("{e}"))
             .is_empty()
     );
-    assert!(
+    // The notice is delivered on the policy module's own thread, so it can land
+    // after the terminal event that this test already observed.
+    wait_for("the policy cancel notice", || {
         shared
             .cancel_notices
             .lock()
             .unwrap_or_else(|e| unreachable!("{e}"))
             .contains(&"policy".to_owned())
-    );
+    });
 
     let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(2));
 }
