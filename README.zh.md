@@ -31,12 +31,27 @@
 
 ### 安装
 
+**通过 npm 安装（推荐，直接装预编译二进制，无需 Rust 环境）：**
+
+```sh
+npm install -g @vela-ai/vela
+```
+
+支持 macOS（arm64 / x64）、Linux（x64 / arm64，使用静态 musl 链接，老版本 glibc 发行版也能运行）和 Windows（x64）。升级与卸载：
+
+```sh
+npm update -g @vela-ai/vela
+npm uninstall -g @vela-ai/vela
+```
+
+**从源码安装（适合开发调试）：**
+
 克隆仓库后，按平台运行自带的一键构建与安装脚本即可：
 
 * **Linux / macOS**（默认安装到 `~/.local/bin/vela`，无需 root；macOS 需先安装 Xcode 命令行工具 `xcode-select --install`）：
 
 ```sh
-git clone https://github.com/your-org/Vela.git
+git clone https://github.com/Wangyichao0326/Vela.git
 cd Vela
 ./scripts/install.sh
 ```
@@ -46,7 +61,7 @@ cd Vela
 * **Windows**（默认安装到 `%LOCALAPPDATA%\Vela\bin\vela.exe`，无需管理员权限；编译需要 MSVC C++ 构建工具，缺失时脚本会征求同意后通过 `winget` 安装）：
 
 ```powershell
-git clone https://github.com/your-org/Vela.git
+git clone https://github.com/Wangyichao0326/Vela.git
 cd Vela
 .\scripts\install.cmd
 ```

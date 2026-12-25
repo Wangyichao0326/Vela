@@ -150,10 +150,10 @@ fn cli_help_follows_config_and_explicit_language() -> Result<(), Box<dyn std::er
 
     let chinese = run(&["--help"])?;
     assert!(chinese.status.success());
-    assert!(String::from_utf8(chinese.stdout)?.contains("用法：vela-tui"));
+    assert!(String::from_utf8(chinese.stdout)?.contains("用法：vela"));
     let english = run(&["--lang", "en", "--help"])?;
     assert!(english.status.success());
-    assert!(String::from_utf8(english.stdout)?.contains("Usage: vela-tui"));
+    assert!(String::from_utf8(english.stdout)?.contains("Usage: vela"));
     let bad = run(&["--unknown"])?;
     assert!(!bad.status.success());
     assert!(String::from_utf8(bad.stderr)?.contains("未知参数：--unknown"));

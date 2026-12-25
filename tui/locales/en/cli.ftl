@@ -1,4 +1,4 @@
-cli-help = Usage: vela-tui [OPTIONS] [WORKSPACE]
+cli-help = Usage: vela [OPTIONS] [WORKSPACE]
     { "\u000A" }Options:
       -w, --working-directory <DIR>            Working directory (defaults to cwd)
       -c, --continue                   Resume the most recent session in this directory

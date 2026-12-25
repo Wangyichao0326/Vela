@@ -1,4 +1,4 @@
-cli-help = 用法：vela-tui [选项] [工作区目录]
+cli-help = 用法：vela [选项] [工作区目录]
     { "\u000A" }选项：
       -w, --working-directory <DIR>            工作目录（默认当前目录）
       -c, --continue                   恢复当前工作区最近一次会话

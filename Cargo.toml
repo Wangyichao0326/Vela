@@ -124,3 +124,7 @@ undocumented_unsafe_blocks = "deny"
 
 # 按项目风格合理豁免的 pedantic 噪音项
 module_name_repetitions = "allow"
+
+[profile.release]
+# 发布产物去除符号表（减小本地安装体积与 npm tarball 体积）
+strip = "symbols"

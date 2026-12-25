@@ -31,12 +31,27 @@
 
 ### Installation
 
+**Via npm (recommended, prebuilt binary, no Rust toolchain required):**
+
+```sh
+npm install -g @vela-ai/vela
+```
+
+Supports macOS (arm64 / x64), Linux (x64 / arm64, static musl binary compatible with older glibc distros), and Windows (x64). Upgrading and uninstalling:
+
+```sh
+npm update -g @vela-ai/vela
+npm uninstall -g @vela-ai/vela
+```
+
+**From source (for development):**
+
 Clone the repository and run the one-click build and install script for your platform:
 
 * **Linux / macOS** (installs to `~/.local/bin/vela`, no root required; macOS requires Xcode Command Line Tools via `xcode-select --install` first):
 
 ```sh
-git clone https://github.com/your-org/Vela.git
+git clone https://github.com/Wangyichao0326/Vela.git
 cd Vela
 ./scripts/install.sh
 ```
@@ -46,7 +61,7 @@ cd Vela
 * **Windows** (installs to `%LOCALAPPDATA%\Vela\bin\vela.exe`, no Administrator required; requires MSVC C++ Build Tools, which the script can install via `winget` with your approval):
 
 ```powershell
-git clone https://github.com/your-org/Vela.git
+git clone https://github.com/Wangyichao0326/Vela.git
 cd Vela
 .\scripts\install.cmd
 ```

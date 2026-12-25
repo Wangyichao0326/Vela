@@ -47,3 +47,11 @@ metrics:
 # 构建、打包并安装到 ~/.local/bin/vela（加 --system 则装到 /usr/local）
 install *ARGS:
     ./scripts/install.sh {{ARGS}}
+
+# 用 Docker 构建 Linux musl 静态二进制（不依赖宿主 glibc 版本）并放入 npm 暂存目录
+build-musl *ARGS:
+    ./scripts/build-linux-musl.sh {{ARGS}}
+
+# 生成 @vela-ai/vela 的 npm 包（平台子包 + 主包）；加 --pack 产出 tgz
+npm-pack *ARGS:
+    node scripts/package-npm.mjs {{ARGS}}
