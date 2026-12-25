@@ -52,6 +52,6 @@ install *ARGS:
 build-musl *ARGS:
     ./scripts/build-linux-musl.sh {{ARGS}}
 
-# 生成 @vela-ai/vela 的 npm 包（平台子包 + 主包）；加 --pack 产出 tgz
+# 生成 @vela-ai-agent/vela 的 npm 包（平台子包 + 主包）；加 --pack 产出 tgz
 npm-pack *ARGS:
     node scripts/package-npm.mjs {{ARGS}}

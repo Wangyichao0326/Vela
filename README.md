@@ -34,14 +34,14 @@
 **Via npm (recommended, prebuilt binary, no Rust toolchain required):**
 
 ```sh
-npm install -g @vela-ai/vela
+npm install -g @vela-ai-agent/vela
 ```
 
 Supports macOS (arm64 / x64), Linux (x64 / arm64, static musl binary compatible with older glibc distros), and Windows (x64). Upgrading and uninstalling:
 
 ```sh
-npm update -g @vela-ai/vela
-npm uninstall -g @vela-ai/vela
+npm update -g @vela-ai-agent/vela
+npm uninstall -g @vela-ai-agent/vela
 ```
 
 **From source (for development):**

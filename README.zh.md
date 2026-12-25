@@ -34,14 +34,14 @@
 **通过 npm 安装（推荐，直接装预编译二进制，无需 Rust 环境）：**
 
 ```sh
-npm install -g @vela-ai/vela
+npm install -g @vela-ai-agent/vela
 ```
 
 支持 macOS（arm64 / x64）、Linux（x64 / arm64，使用静态 musl 链接，老版本 glibc 发行版也能运行）和 Windows（x64）。升级与卸载：
 
 ```sh
-npm update -g @vela-ai/vela
-npm uninstall -g @vela-ai/vela
+npm update -g @vela-ai-agent/vela
+npm uninstall -g @vela-ai-agent/vela
 ```
 
 **从源码安装（适合开发调试）：**

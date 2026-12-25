@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * 生成 @vela-ai/vela 的 npm 发布目录（1 个主包 + 若干平台二进制子包）。
+ * 生成 @vela-ai-agent/vela 的 npm 发布目录（1 个主包 + 若干平台二进制子包）。
  *
  * 用法：
  *   node scripts/package-npm.mjs                 # 生成目录到 dist/npm/，并把当前机器平台的二进制放进去
@@ -14,7 +14,7 @@
  *   1. dist/npm-staging/<platform-arch>/vela[.exe]  （推荐：build-linux-musl.sh / CI 各平台产物都放这里）
  *   2. 若当前平台恰好是运行本脚本的机器，且 staging 缺失，回退到 target/release/vela-tui
  *
- * 发布顺序提醒：npm publish 时先发布所有 @vela-ai/vela-<platform>-<arch> 子包，最后发布主包 @vela-ai/vela。
+ * 发布顺序提醒：npm publish 时先发布所有 @vela-ai-agent/vela-<platform>-<arch> 子包，最后发布主包 @vela-ai-agent/vela。
  */
 
 import fs from 'node:fs';
@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, '..');
-const SCOPE = '@vela-ai';
+const SCOPE = '@vela-ai-agent';
 const MAIN_PKG = `${SCOPE}/vela`;
 const REPO_URL = 'https://github.com/Wangyichao0326/Vela';
 
@@ -146,7 +146,7 @@ const bin = findBinary();
 if (!bin || !fs.existsSync(bin)) {
   console.error(
     \`[vela] Native binary package \${pkgName} for \${suffix} was not found.\n\` +
-    'Make sure optional dependencies were not skipped (--no-optional / --omit=optional) and reinstall @vela-ai/vela.'
+    'Make sure optional dependencies were not skipped (--no-optional / --omit=optional) and reinstall @vela-ai-agent/vela.'
   );
   process.exit(1);
 }
@@ -189,7 +189,7 @@ function buildSubpackage(outRoot, version, t, binPath) {
   writeJson(path.join(pkgDir, 'package.json'), {
     name: pkgName,
     version,
-    description: `Vela native binary for ${t.os}-${t.cpu} (npm package @vela-ai/vela)`,
+    description: `Vela native binary for ${t.os}-${t.cpu} (npm package @vela-ai-agent/vela)`,
     license: 'MIT',
     repository: { type: 'git', url: `git+${REPO_URL}.git` },
     homepage: `${REPO_URL}#readme`,

@@ -6,8 +6,8 @@
 # 无法启动。musl 静态链接不依赖宿主 libc，可同时跑在 glibc 与 musl 发行版上。
 #
 # 用法：
-#   ./scripts/build-linux-musl.sh                     # 默认 x86_64 -> @vela-ai/vela-linux-x64
-#   ./scripts/build-linux-musl.sh --arch arm64        # 在 arm64 宿主上构建 -> @vela-ai/vela-linux-arm64
+#   ./scripts/build-linux-musl.sh                     # 默认 x86_64 -> @vela-ai-agent/vela-linux-x64
+#   ./scripts/build-linux-musl.sh --arch arm64        # 在 arm64 宿主上构建 -> @vela-ai-agent/vela-linux-arm64
 #   ./scripts/build-linux-musl.sh --rebuild-image     # 强制重建本地 builder 镜像
 #
 # 产物：<repo>/dist/npm-staging/linux-<arch>/vela（已 strip，权限 0755，供 package-npm.mjs 消费）
