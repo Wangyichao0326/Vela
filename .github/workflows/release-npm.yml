@@ -1,0 +1,195 @@
+name: Release npm
+
+# 触发方式：
+#   1. 打版本标签：git tag v0.1.0 && git push github v0.1.0（正式构建全部 5 个平台并发布到 npm）
+#   2. 手动触发：GitHub 网页 Actions -> Release npm -> Run workflow
+#      - publish=false（默认）：只编译 5 个平台 + 打包校验（dry-run），不上传到 npm，用于安全测试流水线
+#      - publish=true + version=0.1.0：正式发布指定版本
+#
+# 认证说明：
+#   优先使用 npm Trusted Publishing（OIDC，需 id-token: write，无需任何长期 token）；
+#   若某个包尚未在 npm 网页绑定 Trusted Publisher（例如首次创建的新平台子包），配置了仓库 Secret
+#   NPM_TOKEN 时会自动用它兜底。已发布的版本会自动跳过，因此失败修复后可安全重跑。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '要发布的版本号（不带 v 前缀，如 0.1.0；留空则读 Cargo.toml）'
+        required: false
+        type: string
+      publish:
+        description: '真正发布到 npm（不勾选则只构建与 dry-run 验证）'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suffix: linux-x64
+            runner: ubuntu-24.04
+            kind: musl
+            arch: x86_64
+            triple: x86_64-unknown-linux-musl
+          - suffix: linux-arm64
+            runner: ubuntu-24.04-arm
+            kind: musl
+            arch: arm64
+            triple: aarch64-unknown-linux-musl
+          - suffix: darwin-arm64
+            runner: macos-15
+            kind: cargo
+            triple: aarch64-apple-darwin
+          - suffix: darwin-x64
+            runner: macos-15-intel
+            kind: cargo
+            triple: x86_64-apple-darwin
+          - suffix: win32-x64
+            runner: windows-2025
+            kind: cargo
+            triple: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Rust toolchain
+        if: matrix.kind == 'cargo'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - name: Enable NASM fallback on Windows (normally prebuilt-nasm is used)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+          }
+
+      - name: Build Linux musl static binary (via Docker)
+        if: matrix.kind == 'musl'
+        run: ./scripts/build-linux-musl.sh --arch "${{ matrix.arch }}" --rebuild-image
+
+      - name: Build macOS / Windows binary
+        if: matrix.kind == 'cargo'
+        run: cargo build --release -p vela-tui --target "${{ matrix.triple }}"
+
+      - name: Stage binary into npm-staging (Unix)
+        if: runner.os != 'Windows' && matrix.kind == 'cargo'
+        run: |
+          mkdir -p "dist/npm-staging/${{ matrix.suffix }}"
+          cp "target/${{ matrix.triple }}/release/vela-tui" "dist/npm-staging/${{ matrix.suffix }}/vela"
+          chmod 755 "dist/npm-staging/${{ matrix.suffix }}/vela"
+
+      - name: Stage binary into npm-staging (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/npm-staging/${{ matrix.suffix }}" | Out-Null
+          Copy-Item "target/${{ matrix.triple }}/release/vela-tui.exe" "dist/npm-staging/${{ matrix.suffix }}/vela.exe"
+
+      - name: Upload staged binary artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: bin-${{ matrix.suffix }}
+          path: dist/npm-staging/${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Package & Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+
+      # 不传 registry-url：避免 setup-node 写入带 ${NODE_AUTH_TOKEN} 占位符的 .npmrc 干扰 OIDC
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Ensure modern npm CLI (Trusted Publishing requires npm >= 11.5.1)
+        run: |
+          npm install -g npm@latest
+          node --version
+          npm --version
+
+      - name: Download all platform binaries
+        uses: actions/download-artifact@v6
+        with:
+          pattern: bin-*
+          path: dist/artifacts
+
+      - name: Arrange staged binaries
+        run: |
+          mkdir -p dist/npm-staging
+          for dir in dist/artifacts/bin-*; do
+            suffix="$(basename "$dir" | sed 's/^bin-//')"
+            mkdir -p "dist/npm-staging/$suffix"
+            cp "$dir"/vela* "dist/npm-staging/$suffix/"
+            chmod 755 "dist/npm-staging/$suffix/vela" 2>/dev/null || true
+          done
+          ls -lh dist/npm-staging/*
+
+      - name: Resolve release version and verify consistency with Cargo.toml
+        id: ver
+        run: |
+          WS_VERSION="$(node -e '
+            const fs = require("fs");
+            const s = fs.readFileSync("Cargo.toml", "utf8").split(/^\[workspace\.package\]/m)[1];
+            console.log(s.split(/^\[/m)[0].match(/^version\s*=\s*"([^"]+)"/m)[1]);
+          ')"
+          if [ -n "${{ inputs.version }}" ]; then
+            V="${{ inputs.version }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$WS_VERSION"
+          fi
+          if [ "$V" != "$WS_VERSION" ]; then
+            echo "::error::发布版本 ($V) 与 Cargo.toml workspace.package.version ($WS_VERSION) 不一致。请先修改 Cargo.toml 中的版本号再发 tag。"
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Package all 5 platform packages + main package
+        run: |
+          if [ -n "${{ steps.ver.outputs.version }}" ]; then
+            node scripts/package-npm.mjs --require-all --pack --version "${{ steps.ver.outputs.version }}"
+          else
+            node scripts/package-npm.mjs --require-all --pack
+          fi
+
+      - name: Decide whether to publish
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish }}" = "true" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dry-run verification (build test or manual non-publish trigger)
+        if: steps.decide.outputs.publish == 'false'
+        run: node scripts/publish-npm.mjs --dry-run
+
+      - name: Publish platform subpackages first, then main package
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          # 可选兜底：已配好 Trusted Publisher 的包会优先走 OIDC；未配置的（如新子包首发）用 NPM_TOKEN
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/publish-npm.mjs

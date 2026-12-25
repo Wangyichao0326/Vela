@@ -120,7 +120,6 @@ fn cli_arg_parsing_handles_help_and_version() {
         vela_tui::APP_VERSION_LABEL,
         concat!("Vela (v", env!("CARGO_PKG_VERSION"), ")")
     );
-    assert_eq!(vela_tui::APP_VERSION_LABEL, "Vela (v0.0.1)");
 }
 
 #[test]

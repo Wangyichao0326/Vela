@@ -18,7 +18,10 @@ cd "$(dirname "$0")/.."
 
 ARCH="x86_64"
 REBUILD_IMAGE=0
-BASE_IMAGE="docker.m.daocloud.io/library/rust:alpine"
+BASE_IMAGE="${VELA_MUSL_BASE_IMAGE:-rust:alpine}"
+# 国内本机若拉 Docker Hub 慢/不通，可设置：
+#   VELA_MUSL_BASE_IMAGE=docker.m.daocloud.io/library/rust:alpine VELA_APK_MIRROR=mirrors.aliyun.com ./scripts/build-linux-musl.sh
+APK_MIRROR="${VELA_APK_MIRROR:-}"
 IMAGE="vela-musl-builder:local"
 
 while [ $# -gt 0 ]; do
@@ -84,7 +87,10 @@ if [ "$REBUILD_IMAGE" -eq 1 ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1
     echo "==> 构建本地 musl builder 镜像 ($IMAGE，基于 $BASE_IMAGE)"
     docker build -t "$IMAGE" - <<EOF
 FROM $BASE_IMAGE
-RUN sed -i 's#dl-cdn.alpinelinux.org#mirrors.aliyun.com#g' /etc/apk/repositories \
+ARG APK_MIRROR="$APK_MIRROR"
+RUN if [ -n "\$APK_MIRROR" ]; then \
+        sed -i "s#dl-cdn.alpinelinux.org#\$APK_MIRROR#g" /etc/apk/repositories; \
+    fi \
  && apk add --no-cache build-base perl cmake make
 EOF
 fi
