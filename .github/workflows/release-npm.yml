@@ -83,7 +83,7 @@ jobs:
 
       - name: Build macOS / Windows binary
         if: matrix.kind == 'cargo'
-        run: cargo build --release -p vela-tui --target "${{ matrix.triple }}"
+        run: cargo build --release --locked -p vela-tui --target "${{ matrix.triple }}"
 
       - name: Stage binary into npm-staging (Unix)
         if: runner.os != 'Windows' && matrix.kind == 'cargo'
