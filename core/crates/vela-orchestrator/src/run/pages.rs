@@ -187,12 +187,12 @@ fn parse_resume_args(
     };
     let Some(map) = args.as_object() else {
         return Err(ModelFacingError::invalid_tool_args(
-            "invalid_resume: supply only resume and optional op",
+            "invalid_resume: when using 'resume', pass only resume and optional op (omit ops and workspace)",
         ));
     };
     if map.keys().any(|k| !matches!(k.as_str(), "resume" | "op")) {
         return Err(ModelFacingError::invalid_tool_args(
-            "invalid_resume: supply only resume and optional op",
+            "invalid_resume: when using 'resume', pass only resume and optional op (omit ops and workspace)",
         ));
     }
     let Some(key) = value.as_str().filter(|s| {

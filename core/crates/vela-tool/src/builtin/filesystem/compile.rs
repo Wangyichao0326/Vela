@@ -85,26 +85,16 @@ pub(crate) fn compile_filesystem(
         return Err(ModelFacingError::policy_denied("filesystem unavailable"));
     }
     let ToolArguments::Valid(args) = &mut req.call.arguments else {
-        return Err(invalid("invalid_plan: provide a JSON object"));
+        return Err(invalid(
+            "malformed_json: provide a valid JSON object with an 'ops' array or a workspace operation",
+        ));
     };
     if serde_json::to_writer(Remaining(MAX_PLAN_BYTES), &args).is_err() {
         return Err(invalid(
             "plan_too_large: split into plans of at most 64 KiB",
         ));
     }
-    let Some(object) = args.as_object_mut().filter(|obj| obj.len() == 1) else {
-        if args
-            .as_object()
-            .is_some_and(|obj| obj.contains_key("ops") && obj.contains_key("workspace"))
-        {
-            return Err(invalid(
-                "invalid_plan: 'ops' and 'workspace' are mutually exclusive",
-            ));
-        }
-        return Err(invalid(
-            "invalid_plan: supply only the ops array or workspace operation",
-        ));
-    };
+    let object = plan_object(args)?;
     if let Some(workspace) = object.remove("workspace") {
         return compile_workspace_add(trace, req, &workspace, edit);
     }
@@ -145,6 +135,26 @@ pub(crate) fn compile_filesystem(
     }
     check_relative_paths(&plan)?;
     Ok(plan)
+}
+
+/// A plan is one object holding exactly one top-level key: `ops` or `workspace`.
+fn plan_object(
+    args: &mut JsonValue,
+) -> Result<&mut serde_json::Map<String, JsonValue>, ModelFacingError> {
+    let Some(object) = args.as_object_mut() else {
+        return Err(invalid(
+            "invalid_plan: arguments must be a JSON object with an 'ops' array or a workspace operation",
+        ));
+    };
+    if object.len() != 1 {
+        let reason = if object.contains_key("ops") && object.contains_key("workspace") {
+            "invalid_plan: 'ops' and 'workspace' are mutually exclusive"
+        } else {
+            "invalid_plan: supply only the ops array or workspace operation"
+        };
+        return Err(invalid(reason));
+    }
+    Ok(object)
 }
 
 fn check_relative_paths(plan: &FilesystemPlan) -> Result<(), ModelFacingError> {
@@ -424,7 +434,7 @@ fn has_null_field(raw: &JsonValue) -> bool {
 }
 
 fn invalid(reason: &str) -> ModelFacingError {
-    ModelFacingError::invalid_tool_args(format!("{reason}. No files opened"))
+    ModelFacingError::invalid_tool_args(reason)
 }
 
 fn invalid_op(index: usize, id: Option<&str>, reason: &str) -> ModelFacingError {
@@ -488,15 +498,23 @@ mod tests {
     };
 
     fn check(args: JsonValue, filter: ToolFilter) -> Result<FilesystemPlan, ModelFacingError> {
+        check_arguments("files", ToolArguments::Valid(args), filter)
+    }
+
+    fn check_arguments(
+        name: &str,
+        arguments: ToolArguments,
+        filter: ToolFilter,
+    ) -> Result<FilesystemPlan, ModelFacingError> {
         let trace = TraceContext::new()
             .with_run_id(RunId::new("r").unwrap_or_else(|_| unreachable!()))
             .with_session_id(SessionId::new("s").unwrap_or_else(|_| unreachable!()))
             .with_step_index(StepIndex::FIRST);
         let request = CompileFilesystem {
             call: ToolCall {
-                name: "files".into(),
+                name: name.into(),
                 id: ToolCallId::new("c").unwrap_or_else(|_| unreachable!()),
-                arguments: ToolArguments::Valid(args),
+                arguments,
             },
             scope: FilesystemScope {
                 working_directory: "/ws".into(),
@@ -581,6 +599,54 @@ mod tests {
                 matches!(result, Err(ref e) if e.code == ModelErrorCode::InvalidToolArgs &&
                     e.retryable && e.message.contains(reason) && !e.message.contains("private")),
                 "{reason}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn edit_grammar_errors_name_real_fields_without_internal_labels() {
+        for (args, expected) in [
+            (
+                json!({"ops":[{"id":"a","path":"a.rs","version":"0123456789abcdef0123456789abcdef","old_text":"x"}]}),
+                "invalid_edit: choose exactly one of content, edits, old_text/new_text, or start_line/end_line with new_text",
+            ),
+            (
+                json!({"ops":[{"id":"a","path":"a.rs","old_text":"x","start_line":1,"new_text":"y"}]}),
+                "invalid_edit: choose exactly one of content, edits",
+            ),
+        ] {
+            let result = check_arguments("edit", ToolArguments::Valid(args), ToolFilter::All);
+            assert!(
+                matches!(result, Err(ref e) if e.code == ModelErrorCode::InvalidToolArgs
+                && e.retryable && e.message.contains(expected)
+                && !e.message.contains("No files opened")
+                && !e.message.contains("literal patch")),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_arguments_are_not_reported_as_a_wrong_plan_shape() {
+        for (arguments, expected) in [
+            (
+                ToolArguments::Malformed {
+                    raw: "PRIVATE".into(),
+                    error: "PRIVATE".into(),
+                },
+                "malformed_json: provide a valid JSON object",
+            ),
+            (
+                ToolArguments::Valid(json!(["ops"])),
+                "invalid_plan: arguments must be a JSON object",
+            ),
+        ] {
+            let result = check_arguments("files", arguments, ToolFilter::All);
+            assert!(
+                matches!(result, Err(ref e) if e.code == ModelErrorCode::InvalidToolArgs
+                && e.retryable && e.message.contains(expected)
+                && !e.message.contains("PRIVATE")),
+                "{result:?}"
             );
         }
     }

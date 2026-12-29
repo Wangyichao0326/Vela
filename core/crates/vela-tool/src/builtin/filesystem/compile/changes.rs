@@ -35,8 +35,7 @@ struct Part {
     ignore_trailing_whitespace: Option<bool>,
 }
 
-const INVALID: &str =
-    "invalid_edit: use exactly one of content, edits, literal patch or line range";
+const INVALID: &str = "invalid_edit: choose exactly one of content, edits, old_text/new_text, or start_line/end_line with new_text";
 
 impl Part {
     fn compile(self) -> Result<EditOp, Reason> {
@@ -167,19 +166,20 @@ pub(super) fn compile_replacement(
             suffix += 1;
         }
     });
+    let has_content = input.content.is_some();
     let version = input.version.take();
+    let change = change(input)?;
     if version.as_ref().is_none_or(|v| {
         v.len() != 32
             || !v
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    }) && (version.is_some() || input.content.is_none())
+    }) && (version.is_some() || !has_content)
     {
         return Err(
             "invalid_version: field 'version' must be the 32-character lowercase hex tag from files. Omit only to create".into(),
         );
     }
-    let change = change(input)?;
     let key = filesystem_path_key(std::path::Path::new(&path));
     for step in prior {
         let FilesystemOp::Replace(r) = &step.op else {

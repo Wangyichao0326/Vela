@@ -80,43 +80,128 @@ pub(crate) fn registrations() -> Vec<ToolDescriptorSummary> {
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn edit_schema() -> ToolSchema {
-    let positive = json!({"type":"integer","minimum":1});
-    let workspace = json!({"type":"string","pattern":"^[a-zA-Z0-9_]{1,32}$"});
-    let part = json!({"type":"object","additionalProperties":false,"required":["new_text"],"properties":{
-        "old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},
-        "start_line":positive,"end_line":positive,"occurrence":positive,"ignore_trailing_whitespace":{"type":"boolean"}
-    }});
     ToolSchema {
         name: "edit".into(),
         description: concat!(
-            "Edit relative UTF-8 workspace files. Set workspace on an operation to use a previously approved named root. Use content alone to create with missing parents; that form needs a new path and never overwrites. Existing files ALWAYS require version, the [version=...] tag returned by files read and search matches in this run. ",
-            "Choose content, start_line/end_line + new_text, unique old_text + new_text (optional occurrence), or edits for a sequence applied in order. Add line and Unicode column (default 1) for exact original anchors. ",
+            "Edit relative UTF-8 workspace files. Omit workspace for the default root; set op.workspace to a named root label added through the files workspace operation. Use content alone to create with missing parents; that form needs a new path and never overwrites. Existing files ALWAYS require version, the [version=...] tag returned by files read and search matches in this run. ",
+            "Each op chooses exactly one of: content (full overwrite), edits (ordered list of patches or line ranges), old_text + new_text (exact substring replacement; partial-line matches leave surrounding text in place, so include full lines when replacing whole lines; optional occurrence or exact line/column anchor), or start_line/end_line + new_text (line range replacement). ",
             "Repeat paths only for non-overlapping anchors with the same version. Indices start at 1. Empty new_text removes the matched text. Empty content leaves a zero-byte file and does not delete it. Max 64 KiB JSON. ",
             "All ops are checked before writing. Files commit separately in first-use order. ",
             "Returns a bounded diff preview for committed files. The id label is optional and generated when omitted. After interruption inspect affected files and rebuild remaining ops. Never replay the batch."
         ).into(),
-        parameters_schema: JsonSchema::new(json!({
-            "type":"object","additionalProperties":false,"required":["ops"],
-            "properties":{"ops":{"type":"array","minItems":1,"maxItems":16,"items":{
-                "type":"object","additionalProperties":false,
-                "required":["path"],
-                "properties":{
-                    "id":{"type":"string","pattern":"^[a-zA-Z0-9_]{1,32}$"},
-                    "workspace":workspace,
-                    "path":{"type":"string","minLength":1,"maxLength":4096},
-                    "version":{"type":"string","pattern":"^[a-f0-9]{32}$"},
-                    "content":{"type":"string"},
-                    "edits":{"type":"array","minItems":1,"maxItems":64,"items":part},
-                    "occurrence":positive,"ignore_trailing_whitespace":{"type":"boolean"},
-                    "start_line":positive,"end_line":positive,
-                    "line":{"type":"integer","minimum":1},
-                    "column":{"type":"integer","minimum":1,"default":1},
-                    "old_text":{"type":"string","minLength":1},
-                    "new_text":{"type":"string"}
-                }
-            }}}
-        })),
+        parameters_schema: JsonSchema::new(edit_parameters()),
     }
+}
+
+/// `edit` carries no plan-level `workspace` operation: named roots come from `files`.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn edit_parameters() -> serde_json::Value {
+    json!({
+        "type":"object",
+        "additionalProperties":false,
+        "required":["ops"],
+        "properties":{
+            "ops":{"type":"array","minItems":1,"maxItems":16,"items":{"oneOf":edit_op_modes()}}
+        }
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const EDIT_MODE_FIELDS: &[&str] = &[
+    "content",
+    "edits",
+    "old_text",
+    "new_text",
+    "start_line",
+    "end_line",
+    "line",
+    "column",
+    "occurrence",
+    "ignore_trailing_whitespace",
+];
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn edit_op_modes() -> Vec<serde_json::Value> {
+    let positive = json!({"type":"integer","minimum":1});
+    let part = edit_part_schema();
+    let base = json!({
+        "id":{"type":"string","pattern":"^[a-zA-Z0-9_]{1,32}$"},
+        "workspace":{"type":"string","pattern":"^[a-zA-Z0-9_]{1,32}$"},
+        "path":{"type":"string","minLength":1,"maxLength":4096},
+        "version":{"type":"string","pattern":"^[a-f0-9]{32}$"}
+    });
+    let props = base.as_object().cloned().unwrap_or_default();
+    [
+        (
+            json!({"content":{"type":"string"}}),
+            &["content"][..],
+            &["content"][..],
+        ),
+        (
+            json!({"edits":{"type":"array","minItems":1,"maxItems":64,"items":part}}),
+            &["edits"][..],
+            &["edits"][..],
+        ),
+        (
+            json!({
+                "old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},
+                "occurrence":positive,"ignore_trailing_whitespace":{"type":"boolean"},
+                "line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1,"default":1}
+            }),
+            &["old_text", "new_text"][..],
+            &[
+                "old_text",
+                "new_text",
+                "occurrence",
+                "ignore_trailing_whitespace",
+                "line",
+                "column",
+            ][..],
+        ),
+        (
+            json!({"start_line":positive,"end_line":positive,"new_text":{"type":"string"}}),
+            &["start_line", "new_text"][..],
+            &["start_line", "end_line", "new_text"][..],
+        ),
+    ]
+    .into_iter()
+    .map(|(extra, mode, allowed)| {
+        let mut properties = props.clone();
+        for (key, value) in extra.as_object().into_iter().flat_map(|m| m.iter()) {
+            properties.insert(key.clone(), value.clone());
+        }
+        let not_required: Vec<serde_json::Value> = EDIT_MODE_FIELDS
+            .iter()
+            .filter(|field| !allowed.contains(field))
+            .map(|field| json!({"required":[field]}))
+            .collect();
+        let mut required = vec!["path"];
+        required.extend(mode);
+        json!({
+            "type":"object",
+            "additionalProperties":false,
+            "properties":properties,
+            "required":required,
+            "not":{"anyOf":not_required}
+        })
+    })
+    .collect()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn edit_part_schema() -> serde_json::Value {
+    let positive = json!({"type":"integer","minimum":1});
+    json!({
+        "type":"object","additionalProperties":false,"required":["new_text"],
+        "properties":{
+            "old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},
+            "start_line":positive,"end_line":positive,"occurrence":positive,"ignore_trailing_whitespace":{"type":"boolean"}
+        },
+        "oneOf":[
+            {"required":["old_text"],"not":{"anyOf":[{"required":["start_line"]},{"required":["end_line"]}]}},
+            {"required":["start_line"],"not":{"anyOf":[{"required":["old_text"]},{"required":["occurrence"]},{"required":["ignore_trailing_whitespace"]}]}}
+        ]
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -164,7 +249,7 @@ fn filesystem_schema() -> ToolSchema {
             "Default tool for workspace file inspection. Use it instead of shell commands such as ls, find, grep, rg, cat, head, tail, sed, or awk to list directories, find files, search text, and read files. ",
             "Read-only access. Batch up to 16 ops. Use exact-case paths relative to the working ",
             "directory (default for list and search). Policy checks each path. ",
-            "Set workspace on an operation to use a previously approved named root. ",
+            "Omit workspace on an operation to use the default root (label \"workspace\"); set workspace on an operation to a named root label added via workspace={action:\"add\",id,...}. ",
             "To list Markdown files, use search with glob=\"*.md\" and omit query. ",
             "glob filters paths. query searches contents (literal smart case by default, ",
             "optional regex or multiline). With query, output=files lists only files containing ",
@@ -251,5 +336,57 @@ fn read_skill_page_schema() -> ToolSchema {
             "required":["path"],
             "additionalProperties":false
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit_validator() -> Result<jsonschema::Validator, Box<dyn std::error::Error>> {
+        Ok(jsonschema::validator_for(
+            edit_schema().parameters_schema.as_value(),
+        )?)
+    }
+
+    #[test]
+    fn edit_schema_enforces_one_mutually_exclusive_mode_per_op()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let validator = edit_validator()?;
+        for valid in [
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","content":"x"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","old_text":"a","new_text":"b"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","old_text":"a","new_text":"b","line":3,"column":1}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","start_line":1,"end_line":3,"new_text":"b"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","edits":[{"old_text":"a","new_text":"b"}]}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","content":"x"}]}),
+        ] {
+            assert!(validator.is_valid(&valid), "expected valid: {valid}");
+        }
+        for invalid in [
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","old_text":"x"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","old_text":"x","start_line":1,"new_text":"b"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","content":"x","old_text":"a","new_text":"b"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","start_line":1,"new_text":"b","occurrence":2}]}),
+        ] {
+            assert!(!validator.is_valid(&invalid), "expected invalid: {invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn edit_schema_requires_a_path_and_rejects_unknown_or_plan_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let validator = edit_validator()?;
+        for invalid in [
+            serde_json::json!({"ops":[{"content":"x"}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","version":"0123456789abcdef0123456789abcdef","content":"x","bogus":1}]}),
+            serde_json::json!({"ops":[{"path":"a.rs","content":"x"}],"workspace":{"action":"add","id":"w","path":"/tmp/w"}}),
+            serde_json::json!({"ops":[{"path":"a.rs","content":"x","edits":[{"new_text":"y"}]}]}),
+        ] {
+            assert!(!validator.is_valid(&invalid), "expected invalid: {invalid}");
+        }
+        Ok(())
     }
 }

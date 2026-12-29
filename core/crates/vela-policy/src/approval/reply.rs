@@ -2,18 +2,41 @@
 
 use vela_bus::ReplyHandle;
 use vela_protocol::contracts::filesystem::{
-    FilesystemPermit, FilesystemPlan, FilesystemReply, stale_filesystem,
+    FilesystemPermit, FilesystemPlan, FilesystemReply, WorkspaceRoots, stale_filesystem,
 };
 use vela_protocol::contracts::policy::{PolicyCheckReply, ToolCallVerdict};
 use vela_protocol::{CancellationToken, ModelFacingError, SystemError};
 
 use crate::rules::PathDenial;
 
-fn denial_message(denied_at: Option<(usize, PathDenial)>) -> String {
+fn unknown_workspace_message(index: usize, roots: &WorkspaceRoots) -> String {
+    let labels: Vec<&str> = roots.roots.iter().map(|root| root.id.as_str()).collect();
+    let available = if labels.is_empty() {
+        "none".to_owned()
+    } else {
+        labels.join(", ")
+    };
+    format!(
+        "ops[{index}] workspace_not_found: unknown workspace label. Available labels: {available}. Omit 'workspace' to use the default root."
+    )
+}
+
+fn denial_error(
+    denied_at: Option<(usize, PathDenial)>,
+    roots: &WorkspaceRoots,
+) -> ModelFacingError {
+    if let Some((index, PathDenial::UnknownWorkspace)) = denied_at {
+        return ModelFacingError::invalid_tool_args(unknown_workspace_message(index, roots));
+    }
+    ModelFacingError::policy_denied(denial_message(denied_at, roots))
+}
+
+fn denial_message(denied_at: Option<(usize, PathDenial)>, roots: &WorkspaceRoots) -> String {
     let Some((index, category)) = denied_at else {
         return "access_denied: plan refused. No files opened".into();
     };
     let hint = match category {
+        PathDenial::UnknownWorkspace => return unknown_workspace_message(index, roots),
         PathDenial::Noncanonical => {
             "noncanonical_path. Use the exact case shown by list and avoid links"
         }
@@ -21,7 +44,6 @@ fn denial_message(denied_at: Option<(usize, PathDenial)>) -> String {
         PathDenial::Workspace(reason) => {
             return format!("access_denied: {reason}. No files opened");
         }
-        PathDenial::UnknownWorkspace => "workspace_not_found. Use an approved workspace label",
     };
     format!("ops[{index}] access_denied: {hint}. No files opened")
 }
@@ -86,7 +108,7 @@ impl CheckReply {
                             *resources.ok_or_else(stale_filesystem)?,
                         ))
                     } else {
-                        Err(ModelFacingError::policy_denied(denial_message(denied_at)))
+                        Err(denial_error(denied_at, &plan.scope().workspace_roots))
                     }
                 }));
             }
@@ -98,6 +120,22 @@ impl CheckReply {
 mod tests {
     use super::*;
 
+    fn roots(labels: &[&str]) -> WorkspaceRoots {
+        WorkspaceRoots {
+            default_id: labels.first().copied().unwrap_or_default().to_owned(),
+            roots: labels
+                .iter()
+                .map(
+                    |label| vela_protocol::contracts::filesystem::WorkspaceRoot {
+                        id: (*label).to_owned(),
+                        path: format!("/{label}").into(),
+                        description: None,
+                    },
+                )
+                .collect(),
+        }
+    }
+
     #[test]
     fn workspace_denials_reach_the_model_with_specific_safe_reasons() {
         for reason in [
@@ -105,16 +143,36 @@ mod tests {
             "workspace path must be an existing directory",
             "workspace path overlaps an existing workspace root",
         ] {
-            let message = denial_message(Some((0, PathDenial::Workspace(reason))));
+            let message = denial_message(Some((0, PathDenial::Workspace(reason))), &roots(&[]));
             assert!(message.contains(reason));
             assert!(message.contains("No files opened"));
         }
     }
 
     #[test]
+    fn unknown_workspace_is_a_retryable_invalid_argument() {
+        let error = denial_error(
+            Some((1, PathDenial::UnknownWorkspace)),
+            &roots(&["workspace", "docs"]),
+        );
+        assert_eq!(error.code, vela_protocol::ModelErrorCode::InvalidToolArgs);
+        assert!(error.retryable);
+        assert!(error.message.contains("ops[1] workspace_not_found"));
+        assert!(error.message.contains("Available labels: workspace, docs"));
+
+        let error = denial_error(Some((2, PathDenial::Policy)), &roots(&["workspace"]));
+        assert_eq!(error.code, vela_protocol::ModelErrorCode::PolicyDenied);
+        assert!(error.message.contains("ops[2] access_denied: path_policy"));
+    }
+
+    #[test]
     fn unknown_workspace_has_a_specific_hint() {
-        let message = denial_message(Some((2, PathDenial::UnknownWorkspace)));
+        let message = unknown_workspace_message(2, &roots(&["workspace", "docs"]));
         assert!(message.contains("ops[2]"));
         assert!(message.contains("workspace_not_found"));
+        assert!(message.contains("Available labels: workspace, docs"));
+        let empty = unknown_workspace_message(0, &roots(&[]));
+        assert!(empty.contains("Available labels: none"));
+        assert!(!empty.contains("Available labels: ."));
     }
 }
