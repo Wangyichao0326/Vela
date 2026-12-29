@@ -839,8 +839,13 @@ fn ctrl_v_only_reads_the_clipboard_in_the_composer() {
     let mut ctx = base_ctx(&hit_map);
     let (mut translator, _) = InputTranslator::new(InputConfig::default());
     let paste = || RawInput::key_press(KeyCode::Char('v'), KeyModifiers::CTRL);
+    let alt_paste = || RawInput::key_press(KeyCode::Char('v'), KeyModifiers::ALT);
     let expected = Some(InputEvent::Composer(ComposerEvent::PasteClipboard));
     assert_eq!(translator.translate(paste(), &ctx), expected);
+    assert_eq!(
+        translator.translate(alt_paste(), &ctx),
+        cfg!(windows).then_some(InputEvent::Composer(ComposerEvent::PasteClipboard))
+    );
     assert_eq!(
         translator.translate(
             RawInput::key_repeat(KeyCode::Char('v'), KeyModifiers::CTRL),
@@ -861,13 +866,7 @@ fn ctrl_v_only_reads_the_clipboard_in_the_composer() {
     cfg.keymap.composer.paste = Some(vec!["alt+v".into()]);
     translator.apply_config(cfg);
     assert_eq!(translator.translate(paste(), &ctx), None);
-    assert_eq!(
-        translator.translate(
-            RawInput::key_press(KeyCode::Char('v'), KeyModifiers::ALT),
-            &ctx
-        ),
-        expected
-    );
+    assert_eq!(translator.translate(alt_paste(), &ctx), expected);
 }
 
 #[test]

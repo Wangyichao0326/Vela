@@ -136,6 +136,9 @@ pub(crate) const DEFAULT_GLOBAL_TOGGLE_SIDEBAR: &[&str] = &["ctrl+b"];
 pub(crate) const DEFAULT_GLOBAL_OPEN_COMMAND_PALETTE: &[&str] = &["ctrl+k"];
 pub(crate) const DEFAULT_GLOBAL_CYCLE_POLICY_MODE: &[&str] = &["shift+tab", "alt+m"];
 
+#[cfg(windows)]
+pub(crate) const DEFAULT_COMPOSER_PASTE: &[&str] = &["ctrl+v", "alt+v"];
+#[cfg(not(windows))]
 pub(crate) const DEFAULT_COMPOSER_PASTE: &[&str] = &["ctrl+v"];
 pub(crate) const DEFAULT_COMPOSER_CLEAR: &[&str] = &["ctrl+u"];
 pub(crate) const DEFAULT_COMPOSER_SUBMIT: &[&str] = &["enter"];
