@@ -202,16 +202,7 @@ fn resolve_device_name() -> String {
     let raw = std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .ok()
-        .or_else(|| {
-            #[cfg(unix)]
-            {
-                std::fs::read_to_string("/etc/hostname").ok()
-            }
-            #[cfg(not(unix))]
-            {
-                None
-            }
-        })
+        .or_else(read_hostname_file)
         .unwrap_or_default();
     let sanitized = sanitize_header_value(&raw);
     if sanitized.is_empty() {
@@ -219,6 +210,16 @@ fn resolve_device_name() -> String {
     } else {
         sanitized
     }
+}
+
+#[cfg(unix)]
+fn read_hostname_file() -> Option<String> {
+    std::fs::read_to_string("/etc/hostname").ok()
+}
+
+#[cfg(not(unix))]
+fn read_hostname_file() -> Option<String> {
+    None
 }
 
 /// Returns inference headers populated with the account's persisted `device_id`.

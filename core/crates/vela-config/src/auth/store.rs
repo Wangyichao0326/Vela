@@ -405,6 +405,7 @@ fn write_auth_file(path: &Path, file: &AuthFile) -> Result<(), AuthError> {
 
     let mut tmp = NamedTempFile::new_in(parent)
         .map_err(|err| AuthError::Store(format!("failed creating temp auth file: {err}")))?;
+    #[cfg(unix)]
     set_owner_only_permissions(tmp.as_file())?;
     tmp.write_all(content.as_bytes())
         .map_err(|err| AuthError::Store(format!("failed writing temp auth file: {err}")))?;
@@ -422,11 +423,6 @@ fn set_owner_only_permissions(file: &std::fs::File) -> Result<(), AuthError> {
     let perms = std::fs::Permissions::from_mode(0o600);
     file.set_permissions(perms)
         .map_err(|err| AuthError::Store(format!("failed setting 0600 permissions: {err}")))
-}
-
-#[cfg(not(unix))]
-fn set_owner_only_permissions(_file: &std::fs::File) -> Result<(), AuthError> {
-    Ok(())
 }
 
 #[cfg(test)]
