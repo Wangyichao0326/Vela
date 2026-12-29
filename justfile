@@ -55,3 +55,7 @@ build-musl *ARGS:
 # 生成 @vela-ai-agent/vela 的 npm 包（平台子包 + 主包）；加 --pack 产出 tgz
 npm-pack *ARGS:
     node scripts/package-npm.mjs {{ARGS}}
+
+# 一键发版：更新 Cargo.toml 与 Cargo.lock 版本，提交并打 vX.Y.Z 标签（支持 --dry-run / --push）
+release *ARGS:
+    ./scripts/release.sh {{ARGS}}
