@@ -6,6 +6,7 @@
 
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1C1C1C.svg)](https://linux.do/)
 
 <p align="center">
   <img src="doc/assets/demo.gif" alt="Vela 演示：欢迎页像素星河与工作区 Diff 审批" width="840" />
@@ -190,6 +191,12 @@ just check      # 全量门禁：fmt + clippy + doc + workspace test
 just test       # 运行全部单元、集成与 core-e2e 测试
 just doc        # 构建全仓文档（warnings 视为错误）
 ```
+
+---
+
+## 社区认可
+
+本项目认可并感谢 [LINUX DO](https://linux.do/) 社区的真诚、友善、团结、专业精神以及开源分享氛围。
 
 ---
 

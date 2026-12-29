@@ -6,6 +6,7 @@
 
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1C1C1C.svg)](https://linux.do/)
 
 <p align="center">
   <img src="doc/assets/demo.gif" alt="Vela demo: welcome screen pixel starfield and workspace diff approval" width="840" />
@@ -190,6 +191,12 @@ just check      # Full gate: fmt + clippy + doc + workspace test
 just test       # Run all unit, integration, and core-e2e tests
 just doc        # Build workspace docs (warnings treated as errors)
 ```
+
+---
+
+## Community
+
+This project acknowledges and supports the [LINUX DO](https://linux.do/) community and its spirit of sincerity, friendliness, solidarity, professionalism, and open-source sharing.
 
 ---
 
