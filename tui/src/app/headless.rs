@@ -20,7 +20,9 @@ use crate::state::ResumeTarget;
 use crate::state::store::same_working_directory;
 
 use super::files::build_core_options;
-use super::{AppError, CliOptions, RUNTIME_SHUTDOWN_TIMEOUT, init_file_logging_with_level};
+use super::{
+    AppError, CliOptions, RUNTIME_SHUTDOWN_TIMEOUT, build_tui_runtime, init_file_logging_with_level,
+};
 
 pub(super) fn run_prompt(opts: CliOptions, language: UiLanguage) -> Result<(), AppError> {
     let working_directory = match opts.working_directory.clone() {
@@ -33,9 +35,7 @@ pub(super) fn run_prompt(opts: CliOptions, language: UiLanguage) -> Result<(), A
     info!(working_directory = %working_directory.display(), "booting VelaCore in headless prompt mode");
     let core = Arc::new(VelaCore::boot(core_opts)?);
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let rt = build_tui_runtime()?;
     let run_result = rt.block_on(execute_prompt(
         Arc::clone(&core),
         working_directory,

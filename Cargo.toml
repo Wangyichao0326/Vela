@@ -126,5 +126,7 @@ undocumented_unsafe_blocks = "deny"
 module_name_repetitions = "allow"
 
 [profile.release]
-# 发布产物去除符号表（减小本地安装体积与 npm tarball 体积）
+# 发布产物去除符号表并开启 thin LTO，减小二进制体积与运行时代码页映射（RssFile）
 strip = "symbols"
+lto = "thin"
+codegen-units = 1

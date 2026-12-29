@@ -47,6 +47,15 @@ pub fn run_sudo_askpass_helper() -> Option<std::process::ExitCode> {
 }
 
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const TUI_WORKER_THREADS: usize = 2;
+
+pub(super) fn build_tui_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(TUI_WORKER_THREADS)
+        .thread_name("vela-tui-worker")
+        .enable_all()
+        .build()
+}
 
 /// Top-level error raised by the `app` shell during startup, event loop, or terminal IO.
 #[derive(Debug, Error)]
@@ -210,9 +219,7 @@ fn run_with_startup(
     info!(working_directory = %working_directory.display(), "booting VelaCore");
     let core = Arc::new(VelaCore::boot(core_opts)?);
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let rt = build_tui_runtime()?;
 
     let loop_result = rt.block_on(run_async_loop(
         Arc::clone(&core),
