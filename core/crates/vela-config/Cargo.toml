@@ -29,3 +29,6 @@ tempfile = { workspace = true }
 tracing = { workspace = true }
 vela-bus = { workspace = true }
 vela-protocol = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+opener = "0.9"
