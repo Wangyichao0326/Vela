@@ -50,6 +50,7 @@ effort-low = 低
 effort-medium = 中
 
 effort-high = 高
+effort-xhigh = 超高
 
 effort-max = 最高
 

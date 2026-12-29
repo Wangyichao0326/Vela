@@ -225,7 +225,7 @@ Command Code 的 `claude-` 前缀匹配 Messages，其他模型默认走 Chat Co
 3. 未匹配时使用 `default_protocol`。规则和模型指定的协议都必须在支持列表中。
 4. 按最终协议和变体初始化能力。切换协议会重新计算思考保留和强度范围，并清除原协议的托管搜索默认值。models.dev 只补充模型元数据，用户显式能力覆盖最后生效。
 
-Vela 侧的思考强度范围由所选协议的编码器决定：标准 Chat Completions 与 Responses 为 `minimal`、`low`、`medium`、`high`、`max`，Messages 为 `low`、`medium`、`high`、`max`，GenerateContent 为 `minimal`、`low`、`medium`、`high`、`max`（`max` 编码为 `XHIGH`），DeepSeek 变体为 `low`、`high`、`max`。声明超出该范围的档位会在加载时被拒绝；网关是否接受某一档仍取决于上游实际能力。
+Vela 侧的思考强度范围由所选协议的编码器决定：标准 Chat Completions 与 Responses 为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`，Messages 为 `low`、`medium`、`high`、`xhigh`、`max`，GenerateContent 为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`（`xhigh` 与 `max` 均编码为 `XHIGH`），DeepSeek 变体为 `low`、`high`、`max`。声明超出该范围的档位会在加载时被拒绝；网关是否接受某一档仍取决于上游实际能力。
 
 `capabilities.thinking_mode` 控制推理参数的编码。`default` 使用协议默认的强度或等级，`budget` 让 Messages 或 GenerateContent 使用 Token 预算，`interleaved_budget` 让 Messages 在有工具时额外请求交错思考。前缀规则也可指定 `thinking_mode`。模型显式切换到其他协议时，该规则的编码模式不再生效。
 

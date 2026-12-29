@@ -202,6 +202,7 @@ pub(crate) const fn effort_key(effort: ThinkingEffort) -> &'static str {
         ThinkingEffort::Low => "effort-low",
         ThinkingEffort::Medium => "effort-medium",
         ThinkingEffort::High => "effort-high",
+        ThinkingEffort::XHigh => "effort-xhigh",
         ThinkingEffort::Max => "effort-max",
     }
 }

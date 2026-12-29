@@ -80,6 +80,8 @@ pub enum ThinkingEffort {
     Medium,
     /// High reasoning budget.
     High,
+    /// Extra-high reasoning budget (`xhigh` on the wire).
+    XHigh,
     /// Maximum reasoning budget.
     Max,
 }
@@ -94,6 +96,7 @@ impl ThinkingEffort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
             Self::Max => "max",
         }
     }
@@ -107,6 +110,7 @@ impl ThinkingEffort {
             Self::Low,
             Self::Medium,
             Self::High,
+            Self::XHigh,
             Self::Max,
         ]
         .into_iter()
@@ -120,7 +124,7 @@ impl<'de> Deserialize<'de> for ThinkingEffort {
         Self::from_name(&raw).ok_or_else(|| {
             serde::de::Error::unknown_variant(
                 &raw,
-                &["off", "minimal", "low", "medium", "high", "max"],
+                &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
             )
         })
     }

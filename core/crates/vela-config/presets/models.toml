@@ -22,7 +22,7 @@ tool_calling = true
 structured_output = true
 context_window = 1050000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["low", "medium", "high", "xhigh", "max"] }
 
 [[providers.models]]
 id = "gpt-6.2-sol"
@@ -34,7 +34,7 @@ tool_calling = true
 structured_output = true
 context_window = 1050000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["low", "medium", "high", "xhigh", "max"] }
 
 [[providers.models]]
 id = "gpt-6.1-terra"
@@ -46,7 +46,7 @@ tool_calling = true
 structured_output = true
 context_window = 1050000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high", "xhigh", "max"] }
 
 [[providers.models]]
 id = "gpt-6-luna"
@@ -58,7 +58,7 @@ tool_calling = true
 structured_output = true
 context_window = 1050000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high", "xhigh", "max"] }
 
 [[providers.models]]
 id = "gpt-6.2-astra"
@@ -70,7 +70,7 @@ tool_calling = true
 structured_output = true
 context_window = 1050000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["low", "medium", "high", "xhigh", "max"] }
 
 [[providers.models]]
 id = "gpt-5.6"
@@ -82,7 +82,7 @@ tool_calling = true
 structured_output = true
 context_window = 1050000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high", "xhigh", "max"] }
 
 [[providers.models]]
 id = "gpt-5.5"
@@ -94,7 +94,7 @@ tool_calling = true
 structured_output = true
 context_window = 1050000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high", "xhigh"] }
 
 [[providers.models]]
 id = "gpt-5.4-mini"
@@ -106,7 +106,7 @@ tool_calling = true
 structured_output = true
 context_window = 400000
 max_output_tokens = 128000
-thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high"] }
+thinking = { supported = true, supported_efforts = ["off", "low", "medium", "high", "xhigh"] }
 
 [[providers]]
 id = "deepseek"

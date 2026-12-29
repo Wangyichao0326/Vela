@@ -17,7 +17,7 @@ pub(super) const fn reasoning_effort(effort: ThinkingEffort) -> &'static str {
         ThinkingEffort::Off => "none",
         ThinkingEffort::Minimal | ThinkingEffort::Low => "low",
         ThinkingEffort::Medium | ThinkingEffort::High => "high",
-        ThinkingEffort::Max => "max",
+        ThinkingEffort::XHigh | ThinkingEffort::Max => "max",
     }
 }
 

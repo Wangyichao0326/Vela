@@ -233,7 +233,7 @@ fn thinking_config(mode: ThinkingMode, effort: ThinkingEffort) -> Value {
         ThinkingEffort::Low => ("LOW", 1024),
         ThinkingEffort::Medium => ("MEDIUM", 8192),
         ThinkingEffort::High => ("HIGH", 16384),
-        ThinkingEffort::Max => ("XHIGH", 24576),
+        ThinkingEffort::XHigh | ThinkingEffort::Max => ("XHIGH", 24576),
     };
     if mode == ThinkingMode::Budget {
         json!({ "includeThoughts": true, "thinkingBudget": budget })

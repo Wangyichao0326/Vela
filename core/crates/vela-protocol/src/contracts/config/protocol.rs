@@ -72,15 +72,15 @@ impl ProviderProtocols {
     /// Tiers the selected encoder can represent distinctly.
     #[must_use]
     pub const fn supported_efforts(&self, protocol: ModelProtocol) -> &'static [ThinkingEffort] {
-        use ThinkingEffort::{High, Low, Max, Medium, Minimal, Off};
+        use ThinkingEffort::{High, Low, Max, Medium, Minimal, Off, XHigh};
         if matches!(self.dialect, ProtocolDialect::DeepSeek) {
             return &[Off, Low, High, Max];
         }
         match protocol {
             ModelProtocol::ChatCompletions
             | ModelProtocol::Responses
-            | ModelProtocol::GenerateContent => &[Off, Minimal, Low, Medium, High, Max],
-            ModelProtocol::Messages => &[Off, Low, Medium, High, Max],
+            | ModelProtocol::GenerateContent => &[Off, Minimal, Low, Medium, High, XHigh, Max],
+            ModelProtocol::Messages => &[Off, Low, Medium, High, XHigh, Max],
         }
     }
 

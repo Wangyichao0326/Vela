@@ -340,6 +340,37 @@ mod tests {
     }
 
     #[test]
+    fn openai_xhigh_effort_is_encoded_verbatim() -> Result<(), Box<dyn std::error::Error>> {
+        let mut req = deepseek_tool_request()?;
+        req.options.thinking_effort = Some(ThinkingEffort::XHigh);
+        let caps = ModelCapabilities::default();
+        let ctx = AdapterRequestContext {
+            provider_name: "openai",
+            wire_model_id: "gpt-6.2-sol",
+            base_url: "https://api.openai.com/v1",
+            api_key: None,
+            capabilities: &caps,
+        };
+        let chat = adapter_for_request(
+            ProtocolDialect::Standard,
+            ModelProtocol::ChatCompletions,
+            &ctx,
+            &req,
+        )
+        .encode_request(&ctx, &req)?;
+        assert_eq!(chat.body["reasoning_effort"], "xhigh");
+        let resp = adapter_for_request(
+            ProtocolDialect::Standard,
+            ModelProtocol::Responses,
+            &ctx,
+            &req,
+        )
+        .encode_request(&ctx, &req)?;
+        assert_eq!(resp.body["reasoning"]["effort"], "xhigh");
+        Ok(())
+    }
+
+    #[test]
     fn off_uses_only_the_selected_chat_switch() -> Result<(), Box<dyn std::error::Error>> {
         use ProtocolDialect::{DeepSeek, Standard};
         use ThinkingMode::{Default, EnableThinking, ReasoningEnabled, ThinkingType};
@@ -680,6 +711,7 @@ mod tests {
         assert_eq!(msgs[4]["role"], "tool");
         assert_eq!(msgs[4]["tool_call_id"], "c2");
         assert_eq!(encoded.body["reasoning_effort"], "medium");
+
         assert_eq!(encoded.body["stream_options"]["include_usage"], true);
         Ok(())
     }

@@ -50,6 +50,7 @@ effort-low = low
 effort-medium = medium
 
 effort-high = high
+effort-xhigh = xhigh
 
 effort-max = max
 

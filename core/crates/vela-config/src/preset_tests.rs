@@ -1041,8 +1041,8 @@ default_protocol = "messages"
     };
     let presets = crate::pipeline::presets::compose(Some(&feed), &settings)?;
     for (id, expected) in [
-        ("gemini", vec![ThinkingEffort::High, ThinkingEffort::Max]),
-        ("gateway", vec![ThinkingEffort::High]),
+        ("gemini", vec![ThinkingEffort::High, ThinkingEffort::XHigh]),
+        ("gateway", vec![ThinkingEffort::High, ThinkingEffort::XHigh]),
     ] {
         let model = presets
             .providers
@@ -1052,6 +1052,39 @@ default_protocol = "messages"
             .ok_or("missing sample")?;
         assert_eq!(model.capabilities.thinking.supported_efforts, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn openai_feed_keeps_xhigh_distinct_from_max() -> Result {
+    use vela_protocol::ThinkingEffort::{High, Low, Max, Medium, Off, XHigh};
+
+    let feed = parse_feed(br#"{
+        "openai":{"models":{
+            "gpt-6.2-sol":{"id":"gpt-6.2-sol","tool_call":true,"reasoning":true,"limit":{"context":1050000},
+                "reasoning_options":[{"type":"effort","values":["low","medium","high","xhigh","max"]}]},
+            "gpt-5.4":{"id":"gpt-5.4","tool_call":true,"reasoning":true,"limit":{"context":400000},
+                "reasoning_options":[{"type":"effort","values":["none","low","medium","high","xhigh"]}]}
+        }}
+    }"#)?;
+    let presets = crate::pipeline::presets::compose(
+        Some(&feed),
+        &crate::pipeline::models::ModelSettings::default(),
+    )?;
+    let efforts = |id: &str| -> Result<Vec<ThinkingEffort>> {
+        Ok(presets
+            .providers
+            .iter()
+            .find(|p| p.id == "openai")
+            .and_then(|p| p.models.iter().find(|m| m.id == id))
+            .ok_or("missing openai model")?
+            .capabilities
+            .thinking
+            .supported_efforts
+            .clone())
+    };
+    assert_eq!(efforts("gpt-6.2-sol")?, vec![Low, Medium, High, XHigh, Max]);
+    assert_eq!(efforts("gpt-5.4")?, vec![Off, Low, Medium, High, XHigh]);
     Ok(())
 }
 

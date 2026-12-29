@@ -101,7 +101,7 @@ impl Model {
     pub fn apply_capabilities(
         &self,
         caps: &mut ModelCapabilities,
-        protocol: ModelProtocol,
+        _protocol: ModelProtocol,
         allowed: &[ThinkingEffort],
     ) {
         caps.context_window = self.limit.context.or(caps.context_window);
@@ -135,9 +135,6 @@ impl Model {
                     .filter(|tier| {
                         let name = match tier {
                             ThinkingEffort::Off => return off,
-                            ThinkingEffort::Max if protocol == ModelProtocol::GenerateContent => {
-                                "xhigh"
-                            }
                             tier => tier.as_str(),
                         };
                         option.values.iter().any(|v| v == name)

@@ -237,6 +237,7 @@ fn encode_thinking(
         ThinkingEffort::Low => ("low", 2048),
         ThinkingEffort::Medium => ("medium", 8192),
         ThinkingEffort::High => ("high", 16384),
+        ThinkingEffort::XHigh => ("xhigh", 24576),
         ThinkingEffort::Max => ("max", 32768),
     };
     let mode = ctx.capabilities.thinking_mode;

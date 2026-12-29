@@ -105,7 +105,9 @@ impl<'de> Deserialize<'de> for RawEffortPreference {
             .ok_or_else(|| {
                 de::Error::unknown_variant(
                     &raw,
-                    &["off", "minimal", "low", "medium", "high", "max", "default"],
+                    &[
+                        "off", "minimal", "low", "medium", "high", "xhigh", "max", "default",
+                    ],
                 )
             })
     }
