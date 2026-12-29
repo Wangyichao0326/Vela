@@ -154,7 +154,9 @@ pub enum StateEffect {
         /// Full redirect callback URL pasted by the user.
         callback_url: String,
     },
-    /// Re-open the authorization URL of an active PKCE login flow.
+    /// Refresh cached `(scheme, account)` pairs from `auth.toml` asynchronously.
+    RefreshOAuthAccounts,
+    /// Re-open the authorization URL of an active OAuth login flow.
     OpenOAuthUrl {
         /// Correlation identifier of the login flow.
         id: u64,

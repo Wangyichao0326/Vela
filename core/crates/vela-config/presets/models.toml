@@ -1743,6 +1743,57 @@ context_window = 262144
 max_output_tokens = 131072
 thinking = { supported = true, supported_efforts = ["off"] }
 
+[[providers]]
+id = "github-copilot"
+name = "GitHub Copilot"
+default_protocol = "chat_completions"
+supported_protocols = ["chat_completions", "responses"]
+base_url = "https://api.individual.githubcopilot.com"
+
+[[providers.models]]
+id = "gpt-4.1"
+display_name = "GPT-4.1"
+[providers.models.capabilities]
+input_modalities = ["Text", "Image"]
+tool_calling = true
+structured_output = true
+context_window = 128000
+max_output_tokens = 16384
+thinking = { supported = false }
+
+[[providers.models]]
+id = "gpt-4o"
+display_name = "GPT-4o"
+[providers.models.capabilities]
+input_modalities = ["Text", "Image"]
+tool_calling = true
+structured_output = true
+context_window = 128000
+max_output_tokens = 16384
+thinking = { supported = false }
+
+[[providers.models]]
+id = "claude-sonnet-4"
+display_name = "Claude Sonnet 4"
+[providers.models.capabilities]
+input_modalities = ["Text", "Image"]
+tool_calling = true
+structured_output = false
+context_window = 200000
+max_output_tokens = 16384
+thinking = { supported = false }
+
+[[providers.models]]
+id = "gemini-2.5-pro"
+display_name = "Gemini 2.5 Pro"
+[providers.models.capabilities]
+input_modalities = ["Text", "Image"]
+tool_calling = true
+structured_output = false
+context_window = 128000
+max_output_tokens = 65536
+thinking = { supported = false }
+
 # Coding and token plans have separate model catalogs or endpoints.
 
 [[providers]]

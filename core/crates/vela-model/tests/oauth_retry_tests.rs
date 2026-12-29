@@ -115,10 +115,10 @@ fn spawn_config_auth_stub(runtime: &mut BusRuntime, auth_calls: Arc<AtomicUsize>
                         }
                         _ => "tok-fresh",
                     };
-                    reply.reply(Ok(ResolvedBearerToken {
-                        token: SecretString::new(tok),
-                        expires_at_secs: Some(future_exp),
-                    }));
+                    reply.reply(Ok(ResolvedBearerToken::bearer(
+                        SecretString::new(tok),
+                        Some(future_exp),
+                    )));
                 });
             }
         },
@@ -230,10 +230,10 @@ fn spawn_logout_auth_stub(runtime: &mut BusRuntime, auth_calls: Arc<AtomicUsize>
                 table.on_command::<AuthResolveToken>(op, move |_ctx, _env, reply| {
                     let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     if n == 1 {
-                        reply.reply(Ok(ResolvedBearerToken {
-                            token: SecretString::new("tok-first"),
-                            expires_at_secs: None,
-                        }));
+                        reply.reply(Ok(ResolvedBearerToken::bearer(
+                            SecretString::new("tok-first"),
+                            None,
+                        )));
                     } else {
                         reply.reply(Err(vela_protocol::SystemError::model_provider(
                             "no OAuth credentials found; logged out",
@@ -314,6 +314,175 @@ fn connectivity_probe_does_not_retry_oauth_401() -> TestResult {
     assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
     let auths = seen_auth.lock().map_err(|_| "mutex poisoned")?.clone();
     assert_eq!(auths, vec!["Bearer tok-stale".to_owned()]);
+    let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(1));
+    Ok(())
+}
+
+type HeaderLog = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+fn spawn_header_upstream(rt: &tokio::runtime::Runtime) -> TestResult<(SocketAddr, HeaderLog)> {
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0"))?;
+    let addr = listener.local_addr()?;
+    let captured_headers: HeaderLog = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap_ref = Arc::clone(&captured_headers);
+    rt.spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let service = service_fn(move |req: Request<Incoming>| {
+                let cap = Arc::clone(&cap_ref);
+                async move {
+                    let headers = req
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.as_str().to_ascii_lowercase(),
+                                v.to_str().unwrap_or_default().to_owned(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if let Ok(mut guard) = cap.lock() {
+                        *guard = headers;
+                    }
+                    let _ = req.into_body().collect().await?;
+                    let body = json!({
+                        "id": "chatcmpl-copilot",
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "ok" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+                    })
+                    .to_string();
+                    Ok::<_, hyper::Error>(Response::new(Full::new(Bytes::from(body))))
+                }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        }
+    });
+    Ok((addr, captured_headers))
+}
+
+fn spawn_copilot_auth_stub(runtime: &mut BusRuntime) -> TestResult {
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let stub_id = ModuleId::new("config")?;
+    runtime.spawn_module(
+        ModuleSpec::new(stub_id.clone(), ShutdownPhase::Passive),
+        move |bus, mailbox, table| {
+            if let Ok(op) = bus.register_command::<AuthResolveToken>(
+                &stub_id,
+                mailbox.clone(),
+                DeliveryLane::High,
+            ) {
+                let count = Arc::clone(&call_count);
+                table.on_command::<AuthResolveToken>(op, move |_ctx, _env, reply| {
+                    let n = count.fetch_add(1, Ordering::SeqCst);
+                    let dynamic = if n == 0 {
+                        "https://api.business.githubcopilot.com"
+                    } else {
+                        "https://evil.example.com"
+                    };
+                    reply.reply(Ok(ResolvedBearerToken {
+                        token: SecretString::new("tid=copilot"),
+                        expires_at_secs: None,
+                        base_url: Some(dynamic.to_owned()),
+                        extra_headers: vec![(
+                            "Copilot-Integration-Id".to_owned(),
+                            "vscode-chat".to_owned(),
+                        )],
+                    }));
+                });
+            }
+        },
+    )?;
+    Ok(())
+}
+
+fn copilot_snapshot() -> ProviderSnapshot {
+    let provider = ProviderConfig {
+        protocols: ProviderProtocols::single(ModelProtocol::ChatCompletions),
+        base_url: "https://api.individual.githubcopilot.com".into(),
+        api_key: None,
+        oauth: Some(OAuthBinding {
+            scheme: OAuthScheme::GitHubCopilot,
+            account: "default".into(),
+        }),
+        models: vec![ModelSpec {
+            id: "gpt-4.1".into(),
+            protocol: ModelProtocol::ChatCompletions,
+            display_name: None,
+            capabilities: ModelCapabilities {
+                streaming: false,
+                ..ModelCapabilities::default()
+            },
+        }],
+        timeout_secs: 5,
+        max_retries: 0,
+        max_concurrent_requests: Some(2),
+        max_queued_requests: Some(4),
+    };
+    ProviderSnapshot {
+        web_search: WebSearchConfig::Hosted,
+        revision: 1,
+        providers: HashMap::from([("github-copilot".into(), provider)]),
+    }
+}
+
+#[test]
+fn oauth_injects_extra_headers_and_rejects_unapproved_dynamic_base_url() -> TestResult {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let (addr, captured_headers) = spawn_header_upstream(&rt)?;
+    let bus = BusHandle::new();
+    let mut runtime = BusRuntime::new(bus.clone());
+    spawn_copilot_auth_stub(&mut runtime)?;
+    let _model = spawn_model_module(
+        &mut runtime,
+        ModelModuleConfig::default().with_mock_provider(addr),
+        copilot_snapshot(),
+    )?;
+    let req = || ModelGenerate {
+        model_id: "gpt-4.1:github-copilot".into(),
+        expected_config_revision: 1,
+        system_prompt: None,
+        messages: vec![ConversationMessage::user_text("hi")],
+        tools: Vec::new(),
+        allow_hosted_web_search: false,
+        cache_hints: None,
+        visibility: ModelVisibility::UserFacing,
+        options: ModelOptions::default(),
+        cancellation: CancellationToken::new(),
+    };
+
+    let ok = bus.send_command_wait(
+        Envelope::new(TraceContext::new(), req()),
+        Duration::from_secs(5),
+    )??;
+    assert_eq!(ok.resolved_provider, "github-copilot");
+    let headers = captured_headers
+        .lock()
+        .map_err(|_| "mutex poisoned")?
+        .clone();
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "authorization" && v == "Bearer tid=copilot")
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "copilot-integration-id" && v == "vscode-chat")
+    );
+
+    let rejected = bus.send_command_wait(
+        Envelope::new(TraceContext::new(), req()),
+        Duration::from_secs(5),
+    )?;
+    assert!(rejected.is_err());
     let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(1));
     Ok(())
 }

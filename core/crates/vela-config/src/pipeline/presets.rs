@@ -337,7 +337,12 @@ mod tests {
                 assert!(provider.api_key_env.is_none(), "{}", provider.id);
             } else {
                 assert_eq!(url.scheme(), "https", "{}", provider.id);
-                assert!(provider.api_key_env.is_some(), "{}", provider.id);
+                assert!(
+                    provider.api_key_env.is_some()
+                        || crate::auth::providers::by_preset_id(&provider.id).is_some(),
+                    "{}",
+                    provider.id
+                );
                 assert!(
                     provider.models.iter().any(|m| m.capabilities.tool_calling),
                     "no offline tool model for {}",

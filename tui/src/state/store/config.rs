@@ -1,9 +1,11 @@
 //! Configuration and kernel catalog slice of [`super::AppStore`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use vela_protocol::contracts::config::{ModelPresets, PresetSyncStatus, ProviderSummary};
+use vela_protocol::contracts::config::{
+    ModelPresets, OAuthScheme, PresetSyncStatus, ProviderSummary,
+};
 
 use vela_protocol::ProfileId;
 use vela_protocol::contracts::config::{GlobalPolicyMode, ProfileSummary};
@@ -71,6 +73,8 @@ pub struct ConfigSlice {
     pub core_config_revision: Option<u64>,
     /// Explicit user-global `core.toml` path passed to the TUI, if any.
     pub(crate) core_config_path: Option<PathBuf>,
+    /// Cached `(scheme, account)` pairs currently stored in `auth.toml`.
+    pub(crate) oauth_accounts: BTreeSet<(OAuthScheme, String)>,
     /// Available non-sensitive agent profiles from Config.
     pub profiles: Vec<ProfileSummary>,
     /// Available provider models from Config.

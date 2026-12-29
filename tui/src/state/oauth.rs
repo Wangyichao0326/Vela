@@ -1,16 +1,17 @@
-//! Async TUI executor for interactive browser PKCE (`OpenAI` / `OpenRouter`) logins.
+//! Async TUI executor for interactive browser PKCE and RFC 8628 device-flow OAuth logins.
 
-use std::collections::HashMap;
-use std::future::Future;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use vela_core::auth::openai::{self, AuthorizeRequest, CodeExchange, OpenAiEndpoints};
-use vela_core::auth::openrouter;
-use vela_core::auth::pkce::{CallbackParams, CallbackServer, PkcePair, parse_callback_url};
-use vela_core::auth::{AccountKey, AuthError, AuthStore, http_client, try_open_browser};
+use vela_core::auth::device_flow::DeviceAuthorization;
+use vela_core::auth::login::{self, LoginInteraction, LoginOutcome};
+use vela_core::auth::pkce::{CallbackParams, CallbackServer, parse_callback_url};
+use vela_core::auth::providers::{self, OAuthProviderSpec};
+use vela_core::auth::{AuthError, AuthStore, try_open_browser};
 use vela_core::protocol::SecretString;
 use vela_core::protocol::contracts::config::OAuthScheme;
 use vela_core::{CompanionPaths, ProcessEnv, resolve_user_config_path};
@@ -21,28 +22,35 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Target OAuth login flow started from the provider modal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OAuthTarget {
-    /// `OpenAI` "Sign in with `ChatGPT`" dynamic PKCE flow.
-    OpenAi {
-        /// Logical account slot inside `auth.toml`.
-        account: String,
-    },
-    /// `OpenRouter` PKCE API-key provisioning flow.
-    OpenRouter,
+pub struct OAuthTarget {
+    /// Matching preset ID inside `OAUTH_PROVIDERS`.
+    pub preset_id: &'static str,
+    /// Logical account slot inside `auth.toml`.
+    pub account: String,
+}
+
+impl OAuthTarget {
+    /// Resolves the declarative provider metadata for this login target.
+    #[must_use]
+    pub fn spec(&self) -> Option<&'static OAuthProviderSpec> {
+        providers::by_preset_id(self.preset_id)
+    }
 }
 
 /// Sanitized result delivered back to the TUI reducer upon completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OAuthResult {
-    /// `OpenAI` credentials persisted in `auth.toml`.
-    OpenAi {
+    /// OAuth credentials persisted in `auth.toml`.
+    Stored {
+        /// Persisted scheme.
+        scheme: OAuthScheme,
         /// Account slot that was saved.
         account: String,
         /// Optional non-sensitive account label (e.g., email).
         label: Option<String>,
     },
-    /// `OpenRouter` API key provisioned for inline saving (redacted in `Debug`).
-    OpenRouter {
+    /// Provisioned API key for inline saving (redacted in `Debug`).
+    ApiKey {
         /// Provisioned API key.
         api_key: SecretString,
     },
@@ -71,6 +79,21 @@ impl OAuthManager {
         self.core_config_path = path;
     }
 
+    pub(crate) fn refresh_accounts(&self, tx: mpsc::UnboundedSender<StateEvent>) {
+        let store_path = self.auth_store_path();
+        tokio::task::spawn_blocking(move || {
+            let accounts = store_path
+                .ok()
+                .and_then(|path| AuthStore::new(path).list_summaries().ok())
+                .map_or_else(BTreeSet::new, |list| {
+                    list.into_iter().map(|s| (s.scheme, s.account)).collect()
+                });
+            let _ = tx.send(StateEvent::Management(
+                ManagementEvent::OAuthAccountsLoaded { accounts },
+            ));
+        });
+    }
+
     pub(crate) fn start(
         &mut self,
         id: u64,
@@ -90,11 +113,21 @@ impl OAuthManager {
             },
         );
         tokio::spawn(async move {
-            let outcome = match store_path {
-                Ok(path) => run_login(id, target, path, (paste_rx, cancel), &tx)
-                    .await
-                    .map_err(|err| err.to_string()),
-                Err(msg) => Err(msg),
+            let outcome = match (target.spec(), store_path) {
+                (Some(spec), Ok(path)) => {
+                    let store = AuthStore::new(path);
+                    let interaction = TuiInteraction {
+                        id,
+                        tx: tx.clone(),
+                        paste_rx: Mutex::new(Some(paste_rx)),
+                    };
+                    login::run_login(spec, &store, &target.account, &cancel, &interaction)
+                        .await
+                        .map(to_oauth_result)
+                        .map_err(|err| err.to_string())
+                }
+                (None, _) => Err(format!("unsupported OAuth provider `{}`", target.preset_id)),
+                (_, Err(msg)) => Err(msg),
             };
             let _ = tx.send(StateEvent::Management(ManagementEvent::OAuthFinished {
                 id,
@@ -143,132 +176,72 @@ impl OAuthManager {
     }
 }
 
-async fn cancellable<T>(
-    cancel: &CancellationToken,
-    future: impl Future<Output = Result<T, AuthError>>,
-) -> Result<T, AuthError> {
-    tokio::pin!(future);
-    tokio::select! {
-        () = cancel.cancelled() => Err(AuthError::Cancelled),
-        result = &mut future => result,
+fn to_oauth_result(outcome: LoginOutcome) -> OAuthResult {
+    match outcome {
+        LoginOutcome::Stored {
+            scheme,
+            account,
+            label,
+        } => OAuthResult::Stored {
+            scheme,
+            account,
+            label,
+        },
+        LoginOutcome::ApiKey(api_key) => OAuthResult::ApiKey { api_key },
     }
 }
 
-async fn run_login(
+struct TuiInteraction {
     id: u64,
-    target: OAuthTarget,
-    auth_path: PathBuf,
-    (paste_rx, cancel): (oneshot::Receiver<String>, CancellationToken),
-    tx: &mpsc::UnboundedSender<StateEvent>,
-) -> Result<OAuthResult, AuthError> {
-    let pkce = PkcePair::generate()?;
-    let server = CallbackServer::bind_loopback().await?;
-    let redirect_uri = server.redirect_uri();
+    tx: mpsc::UnboundedSender<StateEvent>,
+    paste_rx: Mutex<Option<oneshot::Receiver<String>>>,
+}
 
-    match target {
-        OAuthTarget::OpenAi { account } => {
-            let store = AuthStore::new(auth_path);
-            let key = AccountKey::new(OAuthScheme::OpenAiChatGpt, account.clone());
-            let existing = store.get(&key)?;
-            let existing_client_id = existing.as_ref().and_then(|r| r.client_id.clone());
-            let host_id = store.host_id()?;
-            let endpoints = OpenAiEndpoints::default();
-            let auth_url = openai::build_authorize_url(&AuthorizeRequest {
-                endpoints: &endpoints,
-                redirect_uri: &redirect_uri,
-                code_challenge: &pkce.challenge,
-                state: &pkce.state,
-                client_id: existing_client_id.as_deref(),
-                host_id: &host_id,
-            })?;
-            let callback = await_login_callback(
-                id,
+impl LoginInteraction for TuiInteraction {
+    async fn await_pkce_callback(
+        &self,
+        server: CallbackServer,
+        auth_url: String,
+        expected_state: Option<String>,
+        cancel: &CancellationToken,
+    ) -> Result<CallbackParams, AuthError> {
+        let browser_opened = try_open_browser(&auth_url);
+        let _ = self
+            .tx
+            .send(StateEvent::Management(ManagementEvent::OAuthStarted {
+                id: self.id,
                 auth_url,
-                Some(pkce.state.clone()),
-                (server, paste_rx, &cancel),
-                tx,
-            )
-            .await?;
-            let client_id = callback.client_id.or(existing_client_id);
-            let outcome = {
-                let client = http_client();
-                let request = CodeExchange {
-                    endpoints: &endpoints,
-                    account: &account,
-                    code: &callback.code,
-                    code_verifier: pkce.verifier(),
-                    redirect_uri: &redirect_uri,
-                    client_id: client_id.as_deref(),
-                    host_id: &host_id,
-                };
-                cancellable(&cancel, openai::exchange_code(&client, &request)).await?
-            };
-            if cancel.is_cancelled() {
-                return Err(AuthError::Cancelled);
+                browser_opened,
+            }));
+        let paste_rx = self.paste_rx.lock().ok().and_then(|mut slot| slot.take());
+        let cb_cancel = cancel.child_token();
+        let cb_state = expected_state.clone();
+        let cb_fut = server.wait_for_callback(cb_state, LOGIN_TIMEOUT, &cb_cancel);
+        let Some(paste_rx) = paste_rx else {
+            return cb_fut.await;
+        };
+        tokio::pin!(cb_fut);
+        tokio::select! {
+            res = &mut cb_fut => res,
+            pasted = paste_rx => {
+                cb_cancel.cancel();
+                let raw = pasted.map_err(|_| AuthError::Cancelled)?;
+                parse_callback_url(&raw, expected_state.as_deref())
             }
-            store.upsert(&outcome.record)?;
-            Ok(OAuthResult::OpenAi {
-                account,
-                label: outcome.record.label,
-            })
-        }
-        OAuthTarget::OpenRouter => {
-            let auth_url = openrouter::build_authorize_url(
-                openrouter::DEFAULT_AUTHORIZE_URL,
-                &redirect_uri,
-                &pkce.challenge,
-            )?;
-            let callback =
-                await_login_callback(id, auth_url, None, (server, paste_rx, &cancel), tx).await?;
-            let api_key = {
-                let client = http_client();
-                cancellable(
-                    &cancel,
-                    openrouter::exchange_code_for_key(
-                        &client,
-                        openrouter::DEFAULT_EXCHANGE_URL,
-                        &callback.code,
-                        pkce.verifier(),
-                    ),
-                )
-                .await?
-            };
-            if cancel.is_cancelled() {
-                return Err(AuthError::Cancelled);
-            }
-            Ok(OAuthResult::OpenRouter { api_key })
         }
     }
-}
 
-async fn await_login_callback(
-    id: u64,
-    auth_url: String,
-    expected_state: Option<String>,
-    (server, paste_rx, cancel): (
-        CallbackServer,
-        oneshot::Receiver<String>,
-        &CancellationToken,
-    ),
-    tx: &mpsc::UnboundedSender<StateEvent>,
-) -> Result<CallbackParams, AuthError> {
-    let browser_opened = try_open_browser(&auth_url);
-    let _ = tx.send(StateEvent::Management(ManagementEvent::OAuthStarted {
-        id,
-        auth_url,
-        browser_opened,
-    }));
-
-    let cb_cancel = cancel.child_token();
-    let cb_state = expected_state.clone();
-    let cb_fut = server.wait_for_callback(cb_state, LOGIN_TIMEOUT, &cb_cancel);
-    tokio::pin!(cb_fut);
-    tokio::select! {
-        res = &mut cb_fut => res,
-        pasted = paste_rx => {
-            cb_cancel.cancel();
-            let raw = pasted.map_err(|_| AuthError::Cancelled)?;
-            parse_callback_url(&raw, expected_state.as_deref())
-        }
+    fn on_device_code(&self, auth: &DeviceAuthorization) {
+        let verification_uri = auth.open_url().to_owned();
+        let browser_opened = try_open_browser(&verification_uri);
+        let _ = self
+            .tx
+            .send(StateEvent::Management(ManagementEvent::OAuthDeviceCode {
+                id: self.id,
+                verification_uri,
+                user_code: auth.user_code.clone(),
+                browser_opened,
+                expires_in_secs: auth.expires_in_secs,
+            }));
     }
 }

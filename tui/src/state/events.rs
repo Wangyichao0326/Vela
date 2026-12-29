@@ -179,11 +179,30 @@ pub enum ManagementEvent {
         /// Whether a system browser was launched automatically.
         browser_opened: bool,
     },
+    /// Interactive OAuth device flow issued a user code and started polling.
+    OAuthDeviceCode {
+        /// Correlation identifier of the login flow.
+        id: u64,
+        /// Verification page URL (complete URL preferred when supplied).
+        verification_uri: String,
+        /// Short code entered by the user in the browser.
+        user_code: String,
+        /// Whether a system browser was launched automatically.
+        browser_opened: bool,
+        /// Remaining lifetime of the device authorization code in seconds.
+        expires_in_secs: u64,
+    },
+    /// Refreshed set of stored `(scheme, account)` slots from `auth.toml`.
+    OAuthAccountsLoaded {
+        /// Persisted account keys (never contains secrets).
+        accounts:
+            std::collections::BTreeSet<(vela_protocol::contracts::config::OAuthScheme, String)>,
+    },
     /// Interactive OAuth login completed or failed.
     OAuthFinished {
         /// Correlation identifier of the login flow.
         id: u64,
-        /// Outcome containing non-sensitive summary or provisioned `OpenRouter` key.
+        /// Outcome containing non-sensitive summary or provisioned API key.
         outcome: Result<crate::state::oauth::OAuthResult, String>,
     },
     /// Result of `VelaCore::reload_config` triggered by `/reload`.

@@ -1,10 +1,16 @@
-//! Managed OAuth credential storage (`auth.toml`), PKCE flows, and singleflight refresh.
+//! Managed OAuth credential storage (`auth.toml`), PKCE/device flows, and singleflight refresh.
 
+pub mod copilot;
+pub mod device_flow;
+pub mod kimi;
+pub mod login;
 pub mod openai;
 pub mod openrouter;
 pub mod pkce;
+pub mod providers;
 pub(crate) mod refresh;
 mod store;
+pub mod xai;
 
 use std::fmt;
 

@@ -20,22 +20,31 @@ use crate::config::ModelModuleConfig;
 
 pub(crate) use executor::{GenerateDispatch, WorkerEndpoints, spawn_generate_task};
 
-/// Cached dynamic OAuth bearer token held on a [`ProviderPool`].
+/// Cached dynamic OAuth bearer token and metadata held for a single request attempt.
 #[derive(Clone)]
 pub(crate) struct CachedBearerToken {
     pub(crate) token: SecretString,
     pub(crate) fingerprint: String,
+    pub(crate) base_url: Option<String>,
+    pub(crate) extra_headers: Vec<(String, String)>,
 }
 
 impl CachedBearerToken {
-    pub(crate) fn from_secret(token: SecretString) -> Self {
-        let digest = Sha256::digest(token.expose().as_bytes());
+    pub(crate) fn from_resolved(
+        resolved: vela_protocol::contracts::config::ResolvedBearerToken,
+    ) -> Self {
+        let digest = Sha256::digest(resolved.token.expose().as_bytes());
         let mut fingerprint = String::with_capacity(digest.len() * 2);
         for byte in digest {
             use std::fmt::Write as _;
             let _ = write!(fingerprint, "{byte:02x}");
         }
-        Self { token, fingerprint }
+        Self {
+            token: resolved.token,
+            fingerprint,
+            base_url: resolved.base_url,
+            extra_headers: resolved.extra_headers,
+        }
     }
 }
 

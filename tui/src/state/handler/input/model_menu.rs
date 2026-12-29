@@ -4,10 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use vela_core::auth::{AccountKey, AuthStore};
-use vela_core::{CompanionPaths, ProcessEnv, resolve_user_config_path};
+use vela_core::auth::providers::{self, AuthFlowKind};
 use vela_protocol::contracts::config::{
-    ConfigEditModels, CustomModel, ModelConfigEdit, ModelProtocol, OAuthBinding, OAuthScheme,
+    ConfigEditModels, CustomModel, ModelConfigEdit, ModelProtocol, OAuthBinding,
     ProviderCredential, ProviderProtocols,
 };
 use vela_protocol::{SecretString, ThinkingCapability, ThinkingEffort};
@@ -242,6 +241,15 @@ fn handle_oauth_waiting_event(
     let Some(auth_url) = login.auth_url().map(str::to_owned) else {
         return false;
     };
+    if let Some(user_code) = login.user_code().map(str::to_owned) {
+        return handle_device_code_shortcut(
+            login.id,
+            (&auth_url, &user_code),
+            event,
+            status,
+            effects,
+        );
+    }
     if editing_callback {
         if matches!(event, OverlayEvent::Confirm) {
             submit_oauth_callback(menu, effects);
@@ -267,6 +275,37 @@ fn handle_oauth_waiting_event(
             status.clear();
         }
         OverlayEvent::Paste(text) => paste_oauth_callback(menu, text.expose()),
+        _ => return false,
+    }
+    true
+}
+
+fn handle_device_code_shortcut(
+    id: u64,
+    (auth_url, user_code): (&str, &str),
+    event: &OverlayEvent,
+    status: &mut Vec<UiText>,
+    effects: &mut Vec<StateEffect>,
+) -> bool {
+    match event {
+        OverlayEvent::FilterChar('o' | 'O') => {
+            effects.push(StateEffect::OpenOAuthUrl { id });
+            *status = vec![UiText::key("model-oauth-reopened")];
+        }
+        OverlayEvent::FilterChar('c' | 'C') => {
+            effects.push(StateEffect::CopyText {
+                text: user_code.to_owned(),
+                dismiss: false,
+            });
+            *status = vec![UiText::key("model-oauth-code-copied")];
+        }
+        OverlayEvent::FilterChar('u' | 'U') => {
+            effects.push(StateEffect::CopyText {
+                text: auth_url.to_owned(),
+                dismiss: false,
+            });
+            *status = vec![UiText::key("model-oauth-copied")];
+        }
         _ => return false,
     }
     true
@@ -331,7 +370,7 @@ fn back(menu: &mut ModelMenu, effects: &mut Vec<StateEffect>) {
     if let Page::OAuthLogin(login) = &frame.page {
         if matches!(
             login.stage,
-            OAuthStage::Starting | OAuthStage::Waiting { .. }
+            OAuthStage::Starting | OAuthStage::Waiting { .. } | OAuthStage::DeviceCode { .. }
         ) {
             effects.push(StateEffect::CancelOAuth { id: login.id });
         }
@@ -520,11 +559,12 @@ fn perform(
                 return;
             };
             let mut form = ProviderForm::new(Some(preset), &store.config);
-            if id == "openai" {
-                let suggested = unique_provider_name("openai-sub", &store.config);
+            if let Some(spec) = providers::by_preset_id(id) {
+                let suggested = unique_provider_name(spec.default_provider_name, &store.config);
                 form.name.buffer.set_text(suggested, false);
             }
             form.auth = Auth::OAuth;
+            effects.push(StateEffect::RefreshOAuthAccounts);
             let mut frame = Frame::new(Page::ProviderForm(form));
             focus_start_oauth(&mut frame, store);
             menu.pages.push(frame);
@@ -561,6 +601,9 @@ fn perform(
                     Auth::Environment if supports_oauth => Auth::OAuth,
                     Auth::Environment | Auth::OAuth => Auth::None,
                 };
+                if form.auth == Auth::OAuth {
+                    effects.push(StateEffect::RefreshOAuthAccounts);
+                }
                 *dirty = true;
             }
         }
@@ -589,6 +632,21 @@ fn perform(
                     dismiss: false,
                 });
                 *status = vec![UiText::key("model-oauth-copied")];
+            }
+        }
+        Action::CopyOAuthCode => {
+            if let Some(Frame {
+                page: Page::OAuthLogin(login),
+                status,
+                ..
+            }) = menu.pages.last_mut()
+                && let Some(code) = login.user_code()
+            {
+                effects.push(StateEffect::CopyText {
+                    text: code.to_owned(),
+                    dismiss: false,
+                });
+                *status = vec![UiText::key("model-oauth-code-copied")];
             }
         }
         Action::ToggleOAuthManual => {
@@ -810,28 +868,33 @@ fn save_provider(
             ProviderCredential::Inline(SecretString::new(key))
         }
         Auth::OAuth => {
-            if form.is_openrouter() {
-                if let Some(frame) = menu.pages.last_mut() {
-                    frame.status = vec![UiText::key("model-oauth-required")];
-                }
+            let Some(spec) = form.oauth_spec() else {
+                show_error(menu, UiText::key("model-oauth-required"));
                 return;
-            }
+            };
+            let Some(scheme) = spec
+                .scheme
+                .filter(|_| spec.flow != AuthFlowKind::PkceApiKey)
+            else {
+                show_error(menu, UiText::key("model-oauth-required"));
+                return;
+            };
             let raw_account = form.oauth_account.buffer.as_str().trim();
             let account = if raw_account.is_empty() {
                 "default".to_owned()
             } else {
                 raw_account.to_owned()
             };
-            if !oauth_account_available(store, &account) {
-                if let Some(frame) = menu.pages.last_mut() {
-                    frame.status = vec![UiText::key("model-oauth-required")];
-                }
+            let available = form.oauth_ready
+                || store
+                    .config
+                    .oauth_accounts
+                    .contains(&(scheme, account.clone()));
+            if !available {
+                show_error(menu, UiText::key("model-oauth-required"));
                 return;
             }
-            ProviderCredential::OAuth(OAuthBinding {
-                scheme: OAuthScheme::OpenAiChatGpt,
-                account,
-            })
+            ProviderCredential::OAuth(OAuthBinding { scheme, account })
         }
     };
     let request = ModelConfigEdit::AddProvider {
@@ -848,20 +911,6 @@ fn save_provider(
         AfterSave::Provider { name, add_models },
         effects,
     );
-}
-
-fn oauth_account_available(store: &AppStore, account: &str) -> bool {
-    let Some(core_path) = store
-        .config
-        .core_config_path
-        .clone()
-        .or_else(|| resolve_user_config_path(&ProcessEnv))
-    else {
-        return false;
-    };
-    let auth_path = CompanionPaths::for_config(&core_path).auth;
-    let key = AccountKey::new(OAuthScheme::OpenAiChatGpt, account);
-    AuthStore::new(auth_path).get(&key).ok().flatten().is_some()
 }
 
 fn toggle_all(store: &AppStore, menu: &mut ModelMenu) {
@@ -1211,16 +1260,19 @@ fn start_oauth(menu: &mut ModelMenu, effects: &mut Vec<StateEffect>) {
     else {
         return;
     };
-    let target = if form.is_openrouter() {
-        OAuthTarget::OpenRouter
+    let Some(spec) = form.oauth_spec() else {
+        show_error(menu, UiText::key("model-oauth-required"));
+        return;
+    };
+    let raw = form.oauth_account.buffer.as_str().trim();
+    let account = if raw.is_empty() {
+        "default".to_owned()
     } else {
-        let raw = form.oauth_account.buffer.as_str().trim();
-        let account = if raw.is_empty() {
-            "default".to_owned()
-        } else {
-            raw.to_owned()
-        };
-        OAuthTarget::OpenAi { account }
+        raw.to_owned()
+    };
+    let target = OAuthTarget {
+        preset_id: spec.preset_id,
+        account,
     };
     let id = next_request();
     effects.push(StateEffect::StartOAuth {
@@ -1321,6 +1373,31 @@ pub(in crate::state::handler) fn oauth_started(
     status.clear();
 }
 
+pub(in crate::state::handler) fn oauth_device_code(
+    store: &mut AppStore,
+    id: u64,
+    stage: OAuthStage,
+) {
+    let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut() else {
+        return;
+    };
+    let Some(Frame {
+        page: Page::OAuthLogin(login),
+        picker,
+        status,
+        ..
+    }) = menu.pages.last_mut()
+    else {
+        return;
+    };
+    if login.id != id {
+        return;
+    }
+    login.stage = stage;
+    picker.selected = 0;
+    status.clear();
+}
+
 pub(in crate::state::handler) fn oauth_finished(
     store: &mut AppStore,
     id: u64,
@@ -1361,8 +1438,16 @@ pub(in crate::state::handler) fn oauth_finished(
             }) = menu.pages.last_mut()
             {
                 match result {
-                    OAuthResult::OpenAi { account, label } => {
+                    OAuthResult::Stored {
+                        scheme,
+                        account,
+                        label,
+                    } => {
                         let display = label.unwrap_or_else(|| account.clone());
+                        store
+                            .config
+                            .oauth_accounts
+                            .insert((scheme, account.clone()));
                         form.auth = Auth::OAuth;
                         form.oauth_ready = true;
                         form.oauth_label = Some(display.clone());
@@ -1372,7 +1457,7 @@ pub(in crate::state::handler) fn oauth_finished(
                             [("account", display)],
                         )];
                     }
-                    OAuthResult::OpenRouter { api_key } => {
+                    OAuthResult::ApiKey { api_key } => {
                         form.auth = Auth::Inline;
                         form.key.buffer.set_text(api_key.expose().to_owned(), false);
                         *status = vec![UiText::key("model-oauth-openrouter-ready")];
@@ -1451,7 +1536,8 @@ mod tests {
         oauth_finished(
             &mut store,
             id,
-            Ok(OAuthResult::OpenAi {
+            Ok(OAuthResult::Stored {
+                scheme: vela_protocol::contracts::config::OAuthScheme::OpenAiChatGpt,
                 account: "work".into(),
                 label: Some("alice@example.com".into()),
             }),
@@ -1495,7 +1581,8 @@ mod tests {
     fn oauth_waiting_auto_mode_hides_url_supports_shortcuts_and_direct_paste_submit()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut store = AppStore::default();
-        let target = OAuthTarget::OpenAi {
+        let target = OAuthTarget {
+            preset_id: "openai",
             account: "default".into(),
         };
         let auth_url = "https://auth.openai.com/api/accounts/authorize?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A35937%2Fcallback&state=s1";
@@ -1661,6 +1748,174 @@ mod tests {
         assert!(matches!(
             rows[frame.picker.selected].action,
             Some(Action::StartOAuth)
+        ));
+        Ok(())
+    }
+
+    fn copilot_device_store() -> AppStore {
+        use vela_protocol::contracts::config::{ModelPresets, ProviderPreset};
+
+        let mut store = AppStore::with_tui_config(TuiConfig::default());
+        store.config.core_config_revision = Some(1);
+        let make = |id: &str, name: &str| ProviderPreset {
+            id: id.into(),
+            name: name.into(),
+            available: true,
+            protocols: ProviderProtocols::single(ModelProtocol::ChatCompletions),
+            base_url: "https://api.individual.githubcopilot.com".into(),
+            api_key_env: None,
+            models: Vec::new(),
+        };
+        store.config.presets = Some(std::sync::Arc::new(ModelPresets {
+            providers: vec![
+                make("xai", "xAI"),
+                make("kimi-code-plan-cn", "Kimi Code CN"),
+                make("kimi-code-plan-global", "Kimi Code Global"),
+                make("github-copilot", "GitHub Copilot"),
+            ],
+            ..Default::default()
+        }));
+        store
+    }
+
+    fn start_copilot_device_login(
+        store: &mut AppStore,
+    ) -> Result<(u64, Vec<StateEffect>), Box<dyn std::error::Error>> {
+        open(store, Page::Presets);
+        let mut effects = Vec::new();
+        if let Some(ActiveOverlay::ModelManager(mut menu)) = store.ui_view.overlay.take() {
+            perform(
+                store,
+                &mut menu,
+                Action::ProviderPresetOAuth("github-copilot"),
+                Instant::now(),
+                &mut effects,
+            );
+            perform(
+                store,
+                &mut menu,
+                Action::StartOAuth,
+                Instant::now(),
+                &mut effects,
+            );
+            store.ui_view.overlay = Some(ActiveOverlay::ModelManager(menu));
+        }
+        let login_id = effects
+            .iter()
+            .find_map(|e| match e {
+                StateEffect::StartOAuth { id, .. } => Some(*id),
+                _ => None,
+            })
+            .ok_or("missing StartOAuth effect")?;
+        oauth_device_code(
+            store,
+            login_id,
+            OAuthStage::DeviceCode {
+                verification_uri: "https://github.com/login/device".into(),
+                user_code: "WXYZ-1234".into(),
+                browser_opened: false,
+                expires_in_secs: 900,
+            },
+        );
+        Ok((login_id, effects))
+    }
+
+    #[test]
+    fn device_flow_shows_unofficial_notice_and_copy_shortcuts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = copilot_device_store();
+        let (rows, oauth_count) =
+            crate::state::store::model_menu::preset_rows_grouped(&store.config, "copilot");
+        assert_eq!(oauth_count, 1);
+        assert!(matches!(
+            rows[0].action,
+            Some(Action::ProviderPresetOAuth("github-copilot"))
+        ));
+        let (_, mut effects) = start_copilot_device_login(&mut store)?;
+        assert!(effects.contains(&StateEffect::RefreshOAuthAccounts));
+        let Some(ActiveOverlay::ModelManager(menu)) = &store.ui_view.overlay else {
+            return Err("expected DeviceCode frame".into());
+        };
+        let frame = menu.pages.last().ok_or("missing frame")?;
+        let ctx = frame
+            .context(&store.config)
+            .into_iter()
+            .map(|t| t.display(crate::config::UiLanguage::English).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(ctx.contains("community/unofficial") && ctx.contains("WXYZ-1234"));
+
+        effects.clear();
+        handle(
+            &mut store,
+            OverlayEvent::FilterChar('c'),
+            Instant::now(),
+            &mut effects,
+        );
+        assert_eq!(
+            effects,
+            vec![StateEffect::CopyText {
+                text: "WXYZ-1234".into(),
+                dismiss: false
+            }]
+        );
+        effects.clear();
+        handle(
+            &mut store,
+            OverlayEvent::FilterChar('u'),
+            Instant::now(),
+            &mut effects,
+        );
+        assert_eq!(
+            effects,
+            vec![StateEffect::CopyText {
+                text: "https://github.com/login/device".into(),
+                dismiss: false
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn oauth_save_uses_target_scheme_instead_of_hardcoding_openai()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use vela_protocol::contracts::config::OAuthScheme;
+
+        let mut store = copilot_device_store();
+        let (login_id, _) = start_copilot_device_login(&mut store)?;
+        oauth_finished(
+            &mut store,
+            login_id,
+            Ok(OAuthResult::Stored {
+                scheme: OAuthScheme::GitHubCopilot,
+                account: "default".into(),
+                label: Some("octocat".into()),
+            }),
+        );
+        let mut effects = Vec::new();
+        if let Some(ActiveOverlay::ModelManager(mut menu)) = store.ui_view.overlay.take() {
+            perform(
+                &mut store,
+                &mut menu,
+                Action::SaveProvider(false),
+                Instant::now(),
+                &mut effects,
+            );
+            store.ui_view.overlay = Some(ActiveOverlay::ModelManager(menu));
+        }
+        let saved = effects.iter().find_map(|e| match e {
+            StateEffect::EditModelConfig { request, .. } => Some(&request.edit),
+            _ => None,
+        });
+        assert!(matches!(
+            saved,
+            Some(ModelConfigEdit::AddProvider {
+                credential: ProviderCredential::OAuth(OAuthBinding {
+                    scheme: OAuthScheme::GitHubCopilot,
+                    ..
+                }),
+                ..
+            })
         ));
         Ok(())
     }

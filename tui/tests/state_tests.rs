@@ -1901,8 +1901,9 @@ async fn model_menu_preset_selection_and_effort_persist_across_reload()
     // Empty picker defaults to management. Picking OpenAI focuses the API key field.
     overlay(&mut engine, OverlayEvent::Confirm)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
-    overlay(&mut engine, OverlayEvent::SelectNext)?;
-    overlay(&mut engine, OverlayEvent::SelectNext)?;
+    for _ in 0..vela_core::auth::providers::OAUTH_PROVIDERS.len() {
+        overlay(&mut engine, OverlayEvent::SelectNext)?;
+    }
     overlay(&mut engine, OverlayEvent::Confirm)?;
     overlay(&mut engine, OverlayEvent::SelectNext)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
@@ -2053,7 +2054,7 @@ async fn deepseek_preset_is_selectable_and_supports_max_effort()
     )))?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
-    for _ in 0..3 {
+    for _ in 0..=vela_core::auth::providers::OAUTH_PROVIDERS.len() {
         overlay(&mut engine, OverlayEvent::SelectNext)?;
     }
     overlay(&mut engine, OverlayEvent::Confirm)?;

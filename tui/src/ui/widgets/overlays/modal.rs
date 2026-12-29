@@ -481,7 +481,11 @@ fn paint_picker_columns(
     paint_line(buf, row.x, row.y, row.width, &Line::from(spans));
 }
 
-fn model_context_lines(menu: &ModelMenu, store: &AppStore, width: usize) -> Vec<(String, bool)> {
+fn model_context_lines(
+    menu: &ModelMenu,
+    store: &AppStore,
+    width: usize,
+) -> Vec<(String, ContextTone)> {
     let Some(frame) = menu.pages.last() else {
         return Vec::new();
     };
@@ -497,15 +501,25 @@ fn model_context_lines(menu: &ModelMenu, store: &AppStore, width: usize) -> Vec<
     context
         .into_iter()
         .flat_map(|item| {
-            let is_success = matches!(
-                item.message_id(),
-                Some("model-oauth-connected" | "model-oauth-openrouter-ready")
-            );
+            let tone = match item.message_id() {
+                Some("model-oauth-connected" | "model-oauth-openrouter-ready") => {
+                    ContextTone::Success
+                }
+                Some("model-oauth-unofficial-notice") => ContextTone::Notice,
+                _ => ContextTone::Normal,
+            };
             wrap_plain_text(&item.display(language), width)
                 .into_iter()
-                .map(move |line| (line, is_success))
+                .map(move |line| (line, tone))
         })
         .collect()
+}
+
+#[derive(Clone, Copy)]
+enum ContextTone {
+    Normal,
+    Success,
+    Notice,
 }
 
 #[allow(
@@ -553,14 +567,14 @@ fn render_model_manager(
     let rows = frame.rows(&store.config);
     let min_list_rows = rows.len().min(3);
     let context_rows = usize::from(bottom.saturating_sub(y)).saturating_sub(min_list_rows);
-    for (line, is_success) in model_context_lines(menu, store, usize::from(inner.width))
+    for (line, tone) in model_context_lines(menu, store, usize::from(inner.width))
         .into_iter()
         .take(context_rows)
     {
-        let style = if is_success {
-            Style::new().fg(palette.accent_success)
-        } else {
-            palette.text_secondary()
+        let style = match tone {
+            ContextTone::Success => Style::new().fg(palette.accent_success),
+            ContextTone::Notice => Style::new().fg(palette.accent_approval),
+            ContextTone::Normal => palette.text_secondary(),
         };
         paint_model_text(buf, inner, y, &line, style);
         y += 1;
@@ -630,6 +644,11 @@ fn render_model_manager(
         i18n::text(language, "model-saving")
     } else if matches!(frame.page, Page::Thinking(_)) {
         i18n::text(language, "model-thinking-help")
+    } else if matches!(
+        &frame.page,
+        Page::OAuthLogin(login) if matches!(login.stage, OAuthStage::DeviceCode { .. })
+    ) {
+        i18n::text(language, "model-oauth-device-help")
     } else if matches!(
         &frame.page,
         Page::OAuthLogin(login) if matches!(login.stage, OAuthStage::Waiting { .. })

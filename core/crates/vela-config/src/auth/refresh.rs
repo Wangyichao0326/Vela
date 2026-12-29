@@ -7,19 +7,45 @@ use std::time::{Duration, Instant};
 use reqwest::Client;
 use tokio::sync::Mutex as AsyncMutex;
 use vela_protocol::SecretString;
-use vela_protocol::contracts::config::{AuthResolveToken, OAuthScheme, ResolvedBearerToken};
+use vela_protocol::contracts::config::{
+    AuthResolveToken, OAuthScheme, ResolvedBearerToken, oauth_base_url_allowed,
+};
 
+use super::copilot::{self, CopilotEndpoints};
+use super::kimi::{self, KimiEndpoints};
 use super::openai::{self, OpenAiEndpoints};
+use super::xai::{self, XaiEndpoints};
 use super::{AccountKey, AuthError, AuthRecord, AuthStore, now_epoch_secs, token_fingerprint};
 
 /// Refresh tokens proactively when within this window of expiration.
 pub(crate) const EXPIRY_SKEW_SECS: u64 = 60;
 
+/// Injectable endpoint bundle for all OAuth refresh implementations.
+pub(crate) struct AuthEndpoints {
+    pub(crate) openai: OpenAiEndpoints,
+    pub(crate) xai: XaiEndpoints,
+    pub(crate) kimi_cn: KimiEndpoints,
+    pub(crate) kimi_global: KimiEndpoints,
+    pub(crate) copilot: CopilotEndpoints,
+}
+
+impl Default for AuthEndpoints {
+    fn default() -> Self {
+        Self {
+            openai: OpenAiEndpoints::default(),
+            xai: XaiEndpoints::default(),
+            kimi_cn: KimiEndpoints::default_cn(),
+            kimi_global: KimiEndpoints::default_global(),
+            copilot: CopilotEndpoints::default(),
+        }
+    }
+}
+
 /// Coordinates concurrent token refreshes per `(scheme, account)` inside a process.
 pub(crate) struct AuthRefresher {
     store: AuthStore,
     client: Client,
-    openai_endpoints: OpenAiEndpoints,
+    endpoints: AuthEndpoints,
     locks: Mutex<HashMap<AccountKey, Arc<AsyncMutex<()>>>>,
 }
 
@@ -32,14 +58,20 @@ impl AuthRefresher {
         Self {
             store,
             client,
-            openai_endpoints: OpenAiEndpoints::default(),
+            endpoints: AuthEndpoints::default(),
             locks: Mutex::new(HashMap::new()),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_openai_endpoints(mut self, endpoints: OpenAiEndpoints) -> Self {
-        self.openai_endpoints = endpoints;
+        self.endpoints.openai = endpoints;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_copilot_endpoints(mut self, endpoints: CopilotEndpoints) -> Self {
+        self.endpoints.copilot = endpoints;
         self
     }
 
@@ -68,30 +100,15 @@ impl AuthRefresher {
 
         let needs_refresh = is_expiring(&record, now) || (req.force_refresh && rejected_matches);
         if !needs_refresh {
-            return Ok(ResolvedBearerToken {
-                token: record.access_token(),
-                expires_at_secs: record.expires_at_secs,
-            });
+            return Ok(build_resolved_token(&record));
         }
 
-        let refreshed = match record.scheme {
-            OAuthScheme::OpenAiChatGpt => {
-                openai::refresh_tokens(&self.client, &self.openai_endpoints, &record).await?
-            }
-            OAuthScheme::Xai => {
-                return Err(AuthError::Protocol(
-                    "xAI OAuth token refresh is not yet enabled".to_owned(),
-                ));
-            }
-        };
+        let refreshed = self.refresh_record(&record).await?;
 
         // Persist rotated refresh token only when the account record is unchanged.
         // A concurrent logout or new login wins instead of being overwritten.
         if self.store.replace_if_unchanged(&key, &record, &refreshed)? {
-            return Ok(ResolvedBearerToken {
-                token: refreshed.access_token(),
-                expires_at_secs: refreshed.expires_at_secs,
-            });
+            return Ok(build_resolved_token(&refreshed));
         }
         let current = self
             .store
@@ -104,10 +121,27 @@ impl AuthRefresher {
                 "OAuth credentials changed during token refresh; retry the request".to_owned(),
             ));
         }
-        Ok(ResolvedBearerToken {
-            token: current.access_token(),
-            expires_at_secs: current.expires_at_secs,
-        })
+        Ok(build_resolved_token(&current))
+    }
+
+    async fn refresh_record(&self, record: &AuthRecord) -> Result<AuthRecord, AuthError> {
+        match record.scheme {
+            OAuthScheme::OpenAiChatGpt => {
+                openai::refresh_tokens(&self.client, &self.endpoints.openai, record).await
+            }
+            OAuthScheme::Xai => {
+                xai::refresh_tokens(&self.client, &self.endpoints.xai, record).await
+            }
+            OAuthScheme::KimiCodeCn => {
+                kimi::refresh_tokens(&self.client, &self.endpoints.kimi_cn, record).await
+            }
+            OAuthScheme::KimiCodeGlobal => {
+                kimi::refresh_tokens(&self.client, &self.endpoints.kimi_global, record).await
+            }
+            OAuthScheme::GitHubCopilot => {
+                copilot::refresh_tokens(&self.client, &self.endpoints.copilot, record).await
+            }
+        }
     }
 
     fn account_lock(&self, key: &AccountKey) -> Arc<AsyncMutex<()>> {
@@ -118,6 +152,25 @@ impl AuthRefresher {
             map.entry(key.clone())
                 .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
         )
+    }
+}
+
+fn build_resolved_token(record: &AuthRecord) -> ResolvedBearerToken {
+    let base_url = record
+        .api_base_url
+        .as_deref()
+        .filter(|url| oauth_base_url_allowed(record.scheme, url))
+        .map(str::to_owned);
+    let extra_headers = match record.scheme {
+        OAuthScheme::OpenAiChatGpt | OAuthScheme::Xai => Vec::new(),
+        OAuthScheme::KimiCodeCn | OAuthScheme::KimiCodeGlobal => kimi::inference_headers(record),
+        OAuthScheme::GitHubCopilot => copilot::inference_headers(),
+    };
+    ResolvedBearerToken {
+        token: record.access_token(),
+        expires_at_secs: record.expires_at_secs,
+        base_url,
+        extra_headers,
     }
 }
 
@@ -356,6 +409,67 @@ mod tests {
 
         assert!(matches!(result, Err(AuthError::NotLoggedIn { .. })));
         assert!(store.get(&record.key())?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn copilot_refresh_returns_dynamic_endpoint_and_headers() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = AuthStore::new(dir.path().join("auth.toml"));
+        let record = AuthRecord::new(
+            OAuthScheme::GitHubCopilot,
+            "default",
+            TokenMaterial {
+                access_token: SecretString::new("tid=expired"),
+                refresh_token: Some(SecretString::new("ghu_ok")),
+                expires_at_secs: Some(1),
+                scopes: vec!["read:user".into()],
+            },
+        );
+        store.upsert(&record)?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let service = service_fn(|_req: Request<hyper::body::Incoming>| async move {
+                Ok::<_, hyper::Error>(Response::new(Full::new(Bytes::from_static(
+                    br#"{"token":"tid=fresh","expires_at":1999999999,"endpoints":{"api":"https://api.enterprise.githubcopilot.com"}}"#,
+                ))))
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+
+        let refresher = AuthRefresher::new(store).with_copilot_endpoints(CopilotEndpoints {
+            device_code_url: format!("http://{addr}/device"),
+            access_token_url: format!("http://{addr}/access"),
+            copilot_token_url: format!("http://{addr}/copilot"),
+            client_id: "cid".into(),
+        });
+        let resolved = refresher
+            .resolve(&AuthResolveToken {
+                scheme: OAuthScheme::GitHubCopilot,
+                account: "default".into(),
+                force_refresh: false,
+                rejected_fingerprint: None,
+            })
+            .await?;
+        let _ = server.await;
+        assert_eq!(resolved.token.expose(), "tid=fresh");
+        assert_eq!(
+            resolved.base_url.as_deref(),
+            Some("https://api.enterprise.githubcopilot.com")
+        );
+        assert!(
+            resolved
+                .extra_headers
+                .iter()
+                .any(|(k, v)| k == "Copilot-Integration-Id" && v == "vscode-chat")
+        );
         Ok(())
     }
 }

@@ -59,16 +59,10 @@ pub(in crate::state::handler) fn handle_management(
         ManagementEvent::ModelProbeFinished { id, outcome } => {
             super::super::input::model_menu::probe_result(store, id, outcome);
         }
-        ManagementEvent::OAuthStarted {
-            id,
-            auth_url,
-            browser_opened,
-        } => {
-            super::super::input::model_menu::oauth_started(store, id, auth_url, browser_opened);
-        }
-        ManagementEvent::OAuthFinished { id, outcome } => {
-            super::super::input::model_menu::oauth_finished(store, id, outcome);
-        }
+        ManagementEvent::OAuthStarted { .. }
+        | ManagementEvent::OAuthDeviceCode { .. }
+        | ManagementEvent::OAuthAccountsLoaded { .. }
+        | ManagementEvent::OAuthFinished { .. } => handle_oauth_event(store, event),
         ManagementEvent::CoreConfigReloaded(result) => apply_reload(store, result, now, effects),
         ManagementEvent::SessionTrashed {
             session_id,
@@ -95,6 +89,40 @@ pub(in crate::state::handler) fn handle_management(
         ManagementEvent::SessionTrashEmptied { outcomes } => {
             session_actions::apply_emptied_trash(store, outcomes, now, effects);
         }
+    }
+}
+
+fn handle_oauth_event(store: &mut AppStore, event: ManagementEvent) {
+    match event {
+        ManagementEvent::OAuthStarted {
+            id,
+            auth_url,
+            browser_opened,
+        } => {
+            super::super::input::model_menu::oauth_started(store, id, auth_url, browser_opened);
+        }
+        ManagementEvent::OAuthDeviceCode {
+            id,
+            verification_uri,
+            user_code,
+            browser_opened,
+            expires_in_secs,
+        } => {
+            let stage = crate::state::store::model_menu::OAuthStage::DeviceCode {
+                verification_uri,
+                user_code,
+                browser_opened,
+                expires_in_secs,
+            };
+            super::super::input::model_menu::oauth_device_code(store, id, stage);
+        }
+        ManagementEvent::OAuthAccountsLoaded { accounts } => {
+            store.config.oauth_accounts = accounts;
+        }
+        ManagementEvent::OAuthFinished { id, outcome } => {
+            super::super::input::model_menu::oauth_finished(store, id, outcome);
+        }
+        _ => {}
     }
 }
 

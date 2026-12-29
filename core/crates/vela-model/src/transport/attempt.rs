@@ -40,24 +40,22 @@ pub(super) async fn execute_single_attempt(
         Ok(tok) => tok,
         Err(outcome) => return outcome,
     };
-    let url = &ctx.encoded.url;
+    let effective_url = match resolve_effective_url(ctx, oauth_token.as_deref()) {
+        Ok(url) => url,
+        Err(outcome) => return outcome,
+    };
     // Redirect only after route validation and native request encoding.
     #[cfg(any(test, debug_assertions))]
-    let url = ctx
+    let effective_url = ctx
         .module_config
         .mock_provider
-        .map_or_else(|| url.clone(), |addr| format!("http://{addr}"));
-    let mut builder = ctx.pool.client.post(url);
-    for (name, value) in &ctx.encoded.headers {
-        if oauth_token.is_some() && name.eq_ignore_ascii_case("authorization") {
-            continue;
-        }
-        builder = builder.header(name.as_str(), value.as_str());
-    }
-    if let Some(ref cached) = oauth_token {
-        builder = builder.header("Authorization", format!("Bearer {}", cached.token.expose()));
-    }
-    builder = builder.json(&ctx.encoded.body);
+        .map_or(effective_url, |addr| format!("http://{addr}"));
+    let builder = apply_request_headers(
+        ctx.pool.client.post(effective_url),
+        &ctx.encoded.headers,
+        oauth_token.as_deref(),
+    )
+    .json(&ctx.encoded.body);
 
     let send_started = Instant::now();
     let send_fut = tokio::time::timeout(io_timeout, builder.send());
@@ -123,6 +121,65 @@ fn oauth_destination_error(ctx: &RetryContext<'_>) -> Option<AttemptOutcome> {
         kind: ProviderErrorKind::Rejected,
         message: "OAuth credentials cannot be sent to an unapproved provider URL".to_owned(),
     })
+}
+
+fn resolve_effective_url(
+    ctx: &RetryContext<'_>,
+    oauth_token: Option<&CachedBearerToken>,
+) -> Result<String, AttemptOutcome> {
+    let Some(binding) = ctx.pool.config.oauth.as_ref() else {
+        return Ok(ctx.encoded.url.clone());
+    };
+    let Some(dynamic_base) = oauth_token.and_then(|tok| tok.base_url.as_deref()) else {
+        return Ok(ctx.encoded.url.clone());
+    };
+    let rewritten =
+        replace_oauth_base_url(&ctx.pool.config.base_url, &ctx.encoded.url, dynamic_base);
+    if !oauth_request_url_allowed(binding.scheme, &rewritten) {
+        return Err(AttemptOutcome::Fatal {
+            kind: ProviderErrorKind::Rejected,
+            message: "OAuth dynamic endpoint returned an unapproved provider URL".to_owned(),
+        });
+    }
+    Ok(rewritten)
+}
+
+fn replace_oauth_base_url(configured_base: &str, encoded_url: &str, dynamic_base: &str) -> String {
+    let base_trimmed = configured_base.trim_end_matches('/');
+    let dyn_trimmed = dynamic_base.trim_end_matches('/');
+    if let Some(suffix) = encoded_url.strip_prefix(base_trimmed)
+        && (suffix.is_empty() || suffix.starts_with('/'))
+    {
+        return format!("{dyn_trimmed}{suffix}");
+    }
+    encoded_url.to_owned()
+}
+
+fn apply_request_headers(
+    mut builder: reqwest::RequestBuilder,
+    encoded_headers: &[(String, String)],
+    oauth_token: Option<&CachedBearerToken>,
+) -> reqwest::RequestBuilder {
+    for (name, value) in encoded_headers {
+        if let Some(cached) = oauth_token
+            && (name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("x-api-key")
+                || cached
+                    .extra_headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(name)))
+        {
+            continue;
+        }
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(cached) = oauth_token {
+        for (name, value) in &cached.extra_headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        builder = builder.header("Authorization", format!("Bearer {}", cached.token.expose()));
+    }
+    builder
 }
 
 async fn consume_streaming_response(
@@ -266,7 +323,7 @@ async fn resolve_oauth_header(
     // Always resolve through the auth store so logout and re-login in this process
     // or another CLI process take effect on the very next request.
     let token = fetch_oauth_token(ctx.bus, &binding, force_refresh_fp, ctx.cancel).await?;
-    let cached = Arc::new(CachedBearerToken::from_secret(token.token));
+    let cached = Arc::new(CachedBearerToken::from_resolved(token));
     Ok(Some(cached))
 }
 

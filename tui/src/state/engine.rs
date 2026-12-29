@@ -185,6 +185,11 @@ impl StateEngine {
                 auth_url,
                 ..
             }) => self.oauth.record_started(*id, auth_url.clone()),
+            StateEvent::Management(super::events::ManagementEvent::OAuthDeviceCode {
+                id,
+                verification_uri,
+                ..
+            }) => self.oauth.record_started(*id, verification_uri.clone()),
             StateEvent::Management(super::events::ManagementEvent::OAuthFinished {
                 id, ..
             }) => {
@@ -434,6 +439,9 @@ impl StateEngine {
             }
             StateEffect::SubmitOAuthCallback { id, callback_url } => {
                 self.oauth.submit_callback(id, callback_url);
+            }
+            StateEffect::RefreshOAuthAccounts => {
+                self.oauth.refresh_accounts(self.async_tx.clone());
             }
             StateEffect::OpenOAuthUrl { id } => self.oauth.open_url(id),
             StateEffect::CancelOAuth { id } => self.oauth.cancel(id),

@@ -59,6 +59,12 @@ pub struct AuthRecord {
     /// Persistent host UUID sent as `ext_agent_host_id` for `OpenAI` dynamic registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
+    /// Optional validated API base URL returned during token exchange (e.g., `GitHub` Copilot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base_url: Option<String>,
+    /// Non-secret provider-specific metadata (e.g., `device_id` for `Kimi` Code).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, String>,
     /// Raw access token string (redacted in `Debug`).
     access_token: String,
     /// Optional raw refresh token string (redacted in `Debug`).
@@ -82,6 +88,8 @@ impl fmt::Debug for AuthRecord {
             .field("account", &self.account)
             .field("client_id", &self.client_id)
             .field("host_id", &self.host_id)
+            .field("api_base_url", &self.api_base_url)
+            .field("metadata", &self.metadata)
             .field("access_token", &"***")
             .field("refresh_token", &self.refresh_token.as_ref().map(|_| "***"))
             .field("expires_at_secs", &self.expires_at_secs)
@@ -100,6 +108,8 @@ impl AuthRecord {
             account: account.into(),
             client_id: None,
             host_id: None,
+            api_base_url: None,
+            metadata: BTreeMap::new(),
             access_token: tokens.access_token.expose().to_owned(),
             refresh_token: tokens.refresh_token.map(|s| s.expose().to_owned()),
             expires_at_secs: tokens.expires_at_secs,
@@ -253,6 +263,16 @@ impl AuthStore {
             write_auth_file(&self.path, &file)?;
         }
         Ok(normalized)
+    }
+
+    /// Returns a persistent bare UUID device identifier derived from [`Self::host_id`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Store`] if locking, reading, or atomic persistence fails.
+    pub fn device_id(&self) -> Result<String, AuthError> {
+        let host = self.host_id()?;
+        Ok(host.strip_prefix("urn:uuid:").unwrap_or(&host).to_owned())
     }
 
     /// Inserts or replaces an account record atomically with `0600` permissions on Unix.
