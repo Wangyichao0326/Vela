@@ -1,5 +1,6 @@
 //! Active model stream delta reducers and timeline flushing.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use vela_protocol::contracts::model::{ModelToolCallDelta, ModelWebSearch};
@@ -131,15 +132,19 @@ pub(super) fn on_tool_call_delta(ws: &mut SessionState, ev: ModelToolCallDelta) 
 }
 
 pub(super) fn flush_stream_to_timeline(ws: &mut SessionState, truncated: bool, now: Instant) {
-    let Some(stream) = ws.stream.as_mut() else {
+    let SessionState {
+        stream, timeline, ..
+    } = ws;
+    let Some(stream) = stream.as_mut() else {
         return;
     };
+    let timeline = Arc::make_mut(timeline);
     let step_index = stream.step_index.unwrap_or(StepIndex::FIRST);
     if !stream.thinking_text.is_empty() {
         let duration_ms = stream.thinking_started_at.map(|start| {
             u64::try_from(now.saturating_duration_since(start).as_millis()).unwrap_or(u64::MAX)
         });
-        ws.timeline.push(TimelineItem::ThinkingBlock {
+        timeline.push(TimelineItem::ThinkingBlock {
             id: TimelineItemId::next(),
             run_id: stream.run_id.clone(),
             step_index,
@@ -150,13 +155,13 @@ pub(super) fn flush_stream_to_timeline(ws: &mut SessionState, truncated: bool, n
     }
     stream.thinking_started_at = None;
     if !stream.web_searches.is_empty() {
-        ws.timeline.push(TimelineItem::web_search(
+        timeline.push(TimelineItem::web_search(
             &stream.run_id,
             std::mem::take(&mut stream.web_searches),
         ));
     }
     if !stream.assistant_text.is_empty() || !stream.citations.is_empty() {
-        ws.timeline.push(TimelineItem::AssistantTurn {
+        timeline.push(TimelineItem::AssistantTurn {
             id: std::mem::replace(&mut stream.assistant_id, TimelineItemId::next()),
             run_id: stream.run_id.clone(),
             step_index,

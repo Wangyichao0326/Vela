@@ -46,9 +46,10 @@ pub(super) fn on_tool_started(
         .step_index
         .or(stream.step_index)
         .unwrap_or(StepIndex::FIRST);
-    ws.timeline.push(TimelineItem::ToolCallCard {
+    let run_id = stream.run_id.clone();
+    ws.timeline_mut().push(TimelineItem::ToolCallCard {
         id: TimelineItemId::next(),
-        run_id: stream.run_id.clone(),
+        run_id,
         step_index,
         tool_call_id: ev.tool_call_id,
         tool_name: ev.tool_name,
@@ -77,7 +78,7 @@ pub(super) fn on_tool_finished(
     let Some(ws) = store.sessions.session_states.get_mut(session_id) else {
         return;
     };
-    for item in ws.timeline.iter_mut().rev() {
+    for item in ws.timeline_mut().iter_mut().rev() {
         if let TimelineItem::ToolCallCard {
             tool_call_id,
             run_id,
@@ -125,7 +126,8 @@ pub(super) fn on_tool_finished(
         && stream.step_index.is_none_or(|step| step == step_index)
     {
         flush_stream_to_timeline(ws, false, now);
-        ws.timeline.push(workspace_card(run_id, step_index, ev));
+        ws.timeline_mut()
+            .push(workspace_card(run_id, step_index, ev));
     }
 }
 
@@ -150,7 +152,7 @@ pub(super) fn on_tool_exception(
     {
         return;
     }
-    for item in ws.timeline.iter_mut().rev() {
+    for item in ws.timeline_mut().iter_mut().rev() {
         if let TimelineItem::ToolCallCard {
             tool_call_id,
             run_id,

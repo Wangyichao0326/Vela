@@ -392,7 +392,7 @@ pub(super) fn ensure_workspace_stub(
 
 /// Appends a system notice item to `ws.timeline`.
 pub(super) fn push_system_notice(ws: &mut SessionState, level: NoticeLevel, text: UiText) {
-    ws.timeline.push(TimelineItem::SystemNotice {
+    ws.timeline_mut().push(TimelineItem::SystemNotice {
         id: TimelineItemId::next(),
         level,
         text,

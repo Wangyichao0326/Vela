@@ -228,7 +228,7 @@ fn on_run_terminal(
     match outcome {
         RunOutcome::Completed { .. } => {
             if let Some(metrics) = metrics {
-                ws.timeline.push(TimelineItem::RunMetrics {
+                ws.timeline_mut().push(TimelineItem::RunMetrics {
                     id: TimelineItemId::next(),
                     run_id: run_id.clone(),
                     metrics,

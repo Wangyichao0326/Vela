@@ -30,13 +30,18 @@ pub(super) fn update_child_progress(
     let (Some(parent), Some(child_id)) = (&trace.parent_run_id, &trace.run_id) else {
         return false;
     };
-    let Some(stream) = ws.stream.as_ref().filter(|s| &s.run_id == parent) else {
+    let Some(step_index) = ws
+        .stream
+        .as_ref()
+        .filter(|s| &s.run_id == parent)
+        .map(|s| s.step_index)
+    else {
         return false;
     };
-    for item in ws.timeline.iter_mut().rev() {
+    for item in ws.timeline_mut().iter_mut().rev() {
         let TimelineItem::ToolCallCard {
             run_id,
-            step_index,
+            step_index: card_step_index,
             tool_call_id,
             tool_name,
             status: ToolCardStatus::Running { child, .. },
@@ -47,7 +52,7 @@ pub(super) fn update_child_progress(
         };
         if run_id != parent
             || tool_name != "delegate_task"
-            || stream.step_index.is_some_and(|idx| idx != *step_index)
+            || step_index.is_some_and(|idx| idx != *card_step_index)
         {
             continue;
         }

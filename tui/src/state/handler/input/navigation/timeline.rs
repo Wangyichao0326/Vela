@@ -32,7 +32,7 @@ fn toggle_timeline_card(store: &mut AppStore, item_id: TimelineItemId) {
     let Some(ws) = store.sessions.active_session_state_mut() else {
         return;
     };
-    for item in &mut ws.timeline {
+    for item in ws.timeline_mut() {
         if item.id() == item_id {
             match item {
                 TimelineItem::ThinkingBlock { collapsed, .. }

@@ -21,7 +21,7 @@ impl Fixture {
         let meta = dummy_meta("selection", "selection", ".").ok_or("session")?;
         let id = meta.session_id.clone();
         let mut ws = SessionState::from_meta(meta);
-        ws.timeline.push(TimelineItem::AssistantTurn {
+        ws.timeline_mut().push(TimelineItem::AssistantTurn {
             citations: Vec::new(),
             id: TimelineItemId::next(),
             run_id: RunId::new("copy")?,
@@ -524,7 +524,7 @@ fn path_links_on_tool_cards_preserve_disclosure_truncation_and_workspace_boundar
         .sessions
         .active_session_state_mut()
         .ok_or("workspace")?
-        .timeline
+        .timeline_mut()
         .extend([edit, files]);
     let buf = f.draw(48, 24);
     assert!(!buffer_all_text(&buf).contains("truncated.txt"));
@@ -547,7 +547,7 @@ fn path_links_on_tool_cards_preserve_disclosure_truncation_and_workspace_boundar
         .sessions
         .active_session_state_mut()
         .ok_or("workspace")?
-        .timeline
+        .timeline_mut()
         .insert(1, file_card("add", FilesystemReport::WorkspaceAdded)?);
     let buf = f.draw(48, 24);
     let deep = locate(&buf, "deep/")?;
@@ -595,7 +595,7 @@ fn plain_text_tabs_align_with_pointer_and_copy_verbatim() -> Result {
         .sessions
         .active_session_state_mut()
         .ok_or("workspace")?
-        .timeline
+        .timeline_mut()
         .push(TimelineItem::UserMessage {
             id: TimelineItemId::next(),
             text: "A\tbeta".to_owned(),
@@ -696,7 +696,7 @@ fn word_line_and_cross_block_selection_ignore_layout() -> Result {
         .sessions
         .active_session_state_mut()
         .ok_or("workspace")?
-        .timeline
+        .timeline_mut()
         .push(TimelineItem::UserMessage {
             id: TimelineItemId::next(),
             text: "next message".to_owned(),
@@ -1172,7 +1172,7 @@ fn cross_screen_drag_preserves_blocks_after_cache_eviction() -> Result {
         .active_session_state_mut()
         .ok_or("workspace")?;
     for n in 1..=12 {
-        ws.timeline.push(TimelineItem::UserMessage {
+        ws.timeline_mut().push(TimelineItem::UserMessage {
             id: TimelineItemId::next(),
             text: format!("row-{n:02}"),
             run_id: None,
@@ -1248,7 +1248,7 @@ fn dragging_from_a_code_frame_or_message_gap_skips_decorations() -> Result {
         .sessions
         .active_session_state_mut()
         .ok_or("workspace")?
-        .timeline
+        .timeline_mut()
         .push(TimelineItem::UserMessage {
             id: TimelineItemId::next(),
             text: "next".to_owned(),
@@ -1318,7 +1318,7 @@ fn selection_skips_run_metrics_footer() -> Result {
         .sessions
         .active_session_state_mut()
         .ok_or("workspace")?;
-    ws.timeline.push(TimelineItem::RunMetrics {
+    ws.timeline_mut().push(TimelineItem::RunMetrics {
         id: TimelineItemId::next(),
         run_id: RunId::new("run-sel")?,
         metrics: RunCompletionMetrics {

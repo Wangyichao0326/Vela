@@ -1304,6 +1304,78 @@ fn stale_run_terminal_preserves_current_run() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
+fn unchanged_event_keeps_the_shared_timeline_buffer() -> Result<(), &'static str> {
+    let Some(meta) = make_meta("sess-arc", "Arc", PathBuf::from(".")) else {
+        return Err("valid session metadata");
+    };
+    let sess_id = meta.session_id.clone();
+    let mut store = AppStore::with_working_directory(TuiConfig::default(), PathBuf::from("."));
+    let handler = StateHandler::new();
+    let t0 = Instant::now();
+    create_session(&handler, &mut store, meta, t0);
+    // A `!cmd` card is enough timeline content for a copy to be detectable.
+    let _ = handler.handle_at(
+        &mut store,
+        StateEvent::Input(InputEvent::Composer(ComposerEvent::Paste(
+            "!echo hello".to_owned(),
+        ))),
+        t0,
+    );
+    let _ = handler.handle_at(
+        &mut store,
+        StateEvent::Input(InputEvent::Composer(ComposerEvent::Submit)),
+        t0,
+    );
+    let before = store
+        .sessions
+        .session_states
+        .get(&sess_id)
+        .ok_or("workspace")?
+        .timeline
+        .clone();
+    assert!(
+        !before.is_empty(),
+        "the pasted shell card must reach the timeline"
+    );
+
+    // A terminal event for an unknown run is a no-op: the reducer compares the whole store against
+    // its before-image, so an unchanged event must leave the shared timeline buffer in place.
+    let revision = store.revision();
+    let _ = emit_core(
+        &handler,
+        &mut store,
+        TraceContext::new()
+            .with_session_id(sess_id.clone())
+            .with_root_session_id(sess_id.clone())
+            .with_run_id(RunId::new("run-old").map_err(|_| "run id")?),
+        VelaEventKind::RunCancelled(RunCancelled {
+            outcome: RunOutcome::Cancelled {
+                reason: CancelReason::UserRequested,
+                total_steps: 1,
+            },
+        }),
+        t0,
+    );
+    assert_eq!(
+        store.revision(),
+        revision,
+        "a no-op event must not bump the revision"
+    );
+    let after = store
+        .sessions
+        .session_states
+        .get(&sess_id)
+        .ok_or("workspace")?
+        .timeline
+        .clone();
+    assert!(
+        Arc::ptr_eq(&before, &after),
+        "a no-op event must not replace the shared timeline buffer"
+    );
+    Ok(())
+}
+
+#[test]
 fn revision_tracks_the_store_passed_to_each_reducer_call() {
     let handler = StateHandler::new();
     let mut first = AppStore::default();

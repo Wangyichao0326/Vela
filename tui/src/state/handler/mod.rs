@@ -410,7 +410,7 @@ pub(super) fn dispatch_turn_on_session(
                 }
                 ws.meta.title = title;
             }
-            ws.timeline.push(TimelineItem::UserMessage {
+            ws.timeline_mut().push(TimelineItem::UserMessage {
                 id: TimelineItemId::next(),
                 text,
                 run_id: None,
@@ -429,7 +429,7 @@ pub(super) fn dispatch_turn_on_session(
             let exec_id = ExecId::next();
             let item_id = TimelineItemId::next();
             let cwd = foreground_cwd.unwrap_or_else(|| ws.working_directory().to_path_buf());
-            ws.timeline.push(TimelineItem::ShellCard {
+            ws.timeline_mut().push(TimelineItem::ShellCard {
                 id: item_id,
                 card: ShellCardState::running(exec_id, command.clone(), cwd.clone(), now),
             });

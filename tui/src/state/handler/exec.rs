@@ -175,7 +175,7 @@ fn on_inline_output(
     let Some(ws) = store.sessions.session_states.get_mut(session_id) else {
         return false;
     };
-    let Some(card) = shell_card_mut(&mut ws.timeline, exec_id) else {
+    let Some(card) = shell_card_mut(ws.timeline_mut(), exec_id) else {
         return false;
     };
     // Once the eviction counter is saturated, replacing identical lines can be a no-op.
@@ -261,7 +261,7 @@ fn on_inline_partial_output(
         return false;
     };
     let mut changed = false;
-    if let Some(card) = shell_card_mut(&mut ws.timeline, info.exec_id)
+    if let Some(card) = shell_card_mut(ws.timeline_mut(), info.exec_id)
         && card
             .pending_line
             .as_ref()
@@ -297,7 +297,7 @@ fn on_inline_exited(
     let Some(ws) = store.sessions.session_states.get_mut(session_id) else {
         return;
     };
-    for item in ws.timeline.iter_mut().rev() {
+    for item in ws.timeline_mut().iter_mut().rev() {
         if let TimelineItem::ShellCard { card, .. } = item
             && card.exec_id == info.exec_id
         {
@@ -348,7 +348,7 @@ fn on_inline_spawn_failed(
 ) {
     let max_lines = store.config.tui_config.shell.shell_card_max_lines;
     if let Some(ws) = store.sessions.session_states.get_mut(session_id) {
-        for item in ws.timeline.iter_mut().rev() {
+        for item in ws.timeline_mut().iter_mut().rev() {
             if let TimelineItem::ShellCard { card, .. } = item
                 && card.exec_id == info.exec_id
             {

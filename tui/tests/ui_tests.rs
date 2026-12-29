@@ -390,7 +390,7 @@ fn inline_cd_displays_an_empty_workspace_with_the_new_directory_in_the_footer() 
     let now = Instant::now();
     let handler = StateHandler::new();
     if let Some(ws) = store.sessions.active_session_state_mut() {
-        ws.timeline.push(TimelineItem::UserMessage {
+        ws.timeline_mut().push(TimelineItem::UserMessage {
             id: TimelineItemId::next(),
             text: "Original workspace history".to_owned(),
             run_id: None,
@@ -574,7 +574,7 @@ fn switching_language_repaints_cached_text_and_an_open_picker() {
     let Some(workspace) = store.sessions.session_states.get_mut(&id) else {
         return;
     };
-    workspace.timeline.push(TimelineItem::SystemNotice {
+    workspace.timeline_mut().push(TimelineItem::SystemNotice {
         id: TimelineItemId::next(),
         level: NoticeLevel::Info,
         text: UiText::with_args("context-summary", [("summary", "C:/项目/demo")]),
@@ -1467,7 +1467,7 @@ fn timeline_scroll_updates_the_next_frame_during_a_wheel_burst()
 
     let meta = dummy_meta("scroll", "Scroll", ".").ok_or("valid session metadata")?;
     let mut ws = SessionState::from_meta(meta);
-    ws.timeline
+    ws.timeline_mut()
         .extend((0..30).map(|idx| TimelineItem::SystemNotice {
             id: TimelineItemId::next(),
             level: NoticeLevel::Info,
@@ -1527,7 +1527,7 @@ fn markdown_cjk_wrap_streaming_unclosed_fence_and_card_hits() {
         return;
     };
     let card_id = TimelineItemId::next();
-    ws.timeline.push(TimelineItem::AssistantTurn {
+    ws.timeline_mut().push(TimelineItem::AssistantTurn {
             citations: Vec::new(),
         id: TimelineItemId::next(),
         run_id: run_id.clone(),
@@ -1535,7 +1535,7 @@ fn markdown_cjk_wrap_streaming_unclosed_fence_and_card_hits() {
         text: "这是一段包含中文与 English mixed tokens 的超长段落，用来验证 96 列精确折行不会把宽字符截断溢出，同时测试去框线渲染效果。".repeat(2),
         truncated: false,
     });
-    ws.timeline.push(TimelineItem::ToolCallCard {
+    ws.timeline_mut().push(TimelineItem::ToolCallCard {
         id: card_id,
         run_id: run_id.clone(),
         step_index: StepIndex::FIRST,
@@ -1676,7 +1676,7 @@ fn assistant_marker_stays_on_first_block_and_labels_later_prose()
         store.ui_view.scene = SceneState::Workspace;
         store.sessions.active_session_id = Some(sid.clone());
         let mut ws = SessionState::from_meta(meta.clone());
-        ws.timeline.push(TimelineItem::UserMessage {
+        ws.timeline_mut().push(TimelineItem::UserMessage {
             id: TimelineItemId::next(),
             run_id: Some(run_id.clone()),
             text: "Inspect the workspace".to_owned(),
@@ -2007,7 +2007,7 @@ fn shell_tool_details_show_the_full_command_before_the_output()
         .with_run_id(run_id.clone());
     let mut ws = SessionState::from_meta(meta);
     ws.stream = Some(ActiveStreamBuffer::new(run_id.clone()));
-    ws.timeline.push(TimelineItem::UserMessage {
+    ws.timeline_mut().push(TimelineItem::UserMessage {
         id: TimelineItemId::next(),
         run_id: Some(run_id),
         text: "previous line\n".repeat(30),
@@ -3427,7 +3427,7 @@ fn composer_displays_centered_stdin_prefix_and_shell_pending_line() {
         ShellCardState::running(exec_id, "apt upgrade".to_owned(), "/repo".into(), origin);
     card.set_pending_line(ShellStreamKind::Stdout, "是否继续？ [Y/n] ".to_owned());
     let item_id = TimelineItemId::next();
-    ws.timeline
+    ws.timeline_mut()
         .push(TimelineItem::ShellCard { id: item_id, card });
     ws.activity = SessionActivity::InlineShellRunning {
         exec_id,
@@ -3506,7 +3506,7 @@ fn workspace_trigger_anchored_popup_peripheral_stars_and_optical_rails() {
     store.composer.completion = None;
     store.composer.buffer.clear();
     if let Some(ws) = store.sessions.session_states.get_mut(&sid) {
-        ws.timeline.push(TimelineItem::UserMessage {
+        ws.timeline_mut().push(TimelineItem::UserMessage {
             id: TimelineItemId::next(),
             text: "Hello space".to_owned(),
             run_id: None,
@@ -3544,7 +3544,7 @@ fn workspace_open_file_picker_floats_centered_over_the_timeline() {
     let sid = store.sessions.active_session_id.clone();
     if let Some(ws) = sid.and_then(|sid| store.sessions.session_states.get_mut(&sid)) {
         for _ in 0..32 {
-            ws.timeline.push(TimelineItem::UserMessage {
+            ws.timeline_mut().push(TimelineItem::UserMessage {
                 id: TimelineItemId::next(),
                 text: "Background prose the floating picker must cover.".to_owned(),
                 run_id: None,
@@ -3683,12 +3683,12 @@ fn centered_timeline_aligns_with_multiline_composer_cards_and_queue_pill() {
         return;
     };
 
-    ws.timeline.push(TimelineItem::UserMessage {
+    ws.timeline_mut().push(TimelineItem::UserMessage {
         id: TimelineItemId::next(),
         text: "aligned prompt".to_owned(),
         run_id: Some(run_id.clone()),
     });
-    ws.timeline.push(TimelineItem::ToolCallCard {
+    ws.timeline_mut().push(TimelineItem::ToolCallCard {
         id: TimelineItemId::next(),
         run_id,
         step_index: StepIndex::FIRST,
@@ -4137,7 +4137,7 @@ fn completed_run_renders_duration_and_tps_footer_in_both_languages()
     let sid = meta.session_id.clone();
     let run_id = RunId::new("r-metrics-ui")?;
     let mut ws = SessionState::from_meta(meta);
-    ws.timeline.push(TimelineItem::AssistantTurn {
+    ws.timeline_mut().push(TimelineItem::AssistantTurn {
         id: TimelineItemId::next(),
         run_id: run_id.clone(),
         step_index: StepIndex::FIRST,
@@ -4145,7 +4145,7 @@ fn completed_run_renders_duration_and_tps_footer_in_both_languages()
         citations: Vec::new(),
         truncated: false,
     });
-    ws.timeline.push(TimelineItem::RunMetrics {
+    ws.timeline_mut().push(TimelineItem::RunMetrics {
         id: TimelineItemId::next(),
         run_id: run_id.clone(),
         metrics: RunCompletionMetrics {
@@ -4195,8 +4195,8 @@ fn completed_run_renders_duration_and_tps_footer_in_both_languages()
 
     // Without valid TPS samples, render duration only.
     if let Some(ws) = store.sessions.session_states.get_mut(&sid) {
-        ws.timeline.pop();
-        ws.timeline.push(TimelineItem::RunMetrics {
+        ws.timeline_mut().pop();
+        ws.timeline_mut().push(TimelineItem::RunMetrics {
             id: TimelineItemId::next(),
             run_id,
             metrics: RunCompletionMetrics {

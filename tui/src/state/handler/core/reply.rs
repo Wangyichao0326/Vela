@@ -1,5 +1,6 @@
 //! `VelaReply` handling, `VelaSessionSnapshot` timeline rebuild, and `VelaCallError` rollback.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vela_core::{VelaCallError, VelaCallErrorCode, VelaReply, VelaSessionSnapshot};
@@ -103,7 +104,7 @@ fn apply_core_reply(
                 if ws.stream.is_none() {
                     ws.stream = Some(ActiveStreamBuffer::new(reply.run_id.clone()));
                 }
-                if let Some(TimelineItem::UserMessage { run_id, .. }) = ws.timeline.last_mut()
+                if let Some(TimelineItem::UserMessage { run_id, .. }) = ws.timeline_mut().last_mut()
                     && run_id.is_none()
                 {
                     *run_id = Some(reply.run_id);
@@ -163,7 +164,7 @@ fn apply_loaded_snapshot(store: &mut AppStore, snap: VelaSessionSnapshot) {
     if same_run && snap.active_runs.is_empty() {
         return;
     }
-    ws.timeline = rebuild_timeline(&snap.session.entries);
+    ws.timeline = Arc::new(rebuild_timeline(&snap.session.entries));
     ws.stream = None;
     ws.active_run_metrics = None;
     ws.queued_approvals.clear();
@@ -366,7 +367,7 @@ fn rollback_core_error(
                     ws.timeline.last(),
                     Some(TimelineItem::UserMessage { run_id: None, .. })
                 ) {
-                    let _ = ws.timeline.pop();
+                    let _ = ws.timeline_mut().pop();
                 }
                 ws.stream = None;
                 ws.active_run_metrics = None;

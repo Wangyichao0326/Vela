@@ -500,7 +500,7 @@ fn layout_archived_blocks<'a>(
     let mut metas = Vec::with_capacity(ws.timeline.len());
     let mut runs_with_output = HashSet::new();
     let mut multi_root = HashSet::new();
-    for item in &ws.timeline {
+    for item in ws.timeline.iter() {
         let run = match item {
             TimelineItem::AssistantTurn { run_id, .. }
             | TimelineItem::ThinkingBlock { run_id, .. }

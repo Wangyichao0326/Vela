@@ -6,6 +6,7 @@ mod timeline;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use vela_protocol::contracts::model::ModelRequestFinished;
@@ -99,7 +100,12 @@ pub enum DividerNotice {
 }
 
 /// Isolated state for a single root session (`SessionId`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `timeline` is shared through [`Arc`] so cloning the store (which
+/// [`AppStore`](super::AppStore) change tracking does per event) stays a refcount bump instead of
+/// a deep copy of every rendered item. Equality short-circuits on pointer identity for the same
+/// reason: unchanged events must not compare the full text of every loaded session.
+#[derive(Debug, Clone)]
 pub struct SessionState {
     /// Session metadata.
     pub meta: SessionMeta,
@@ -110,7 +116,7 @@ pub struct SessionState {
     /// Core only holds an in-memory draft until its first user message is saved.
     pub(crate) unsaved: bool,
     /// Ordered timeline items rendered in the main reading pane.
-    pub timeline: Vec<TimelineItem>,
+    pub timeline: Arc<Vec<TimelineItem>>,
     /// Active streaming buffer while a run is generating.
     pub stream: Option<ActiveStreamBuffer>,
     /// Mutually exclusive session activity state machine.
@@ -127,6 +133,27 @@ pub struct SessionState {
     pub divider_notice: Option<DividerNotice>,
 }
 
+impl PartialEq for SessionState {
+    fn eq(&self, other: &Self) -> bool {
+        let timeline_eq =
+            Arc::ptr_eq(&self.timeline, &other.timeline) || self.timeline == other.timeline;
+        timeline_eq
+            && self.meta == other.meta
+            && self.shell_cwd == other.shell_cwd
+            && self.sync_status == other.sync_status
+            && self.unsaved == other.unsaved
+            && self.stream == other.stream
+            && self.activity == other.activity
+            && self.queued_approvals == other.queued_approvals
+            && self.queue == other.queue
+            && self.usage == other.usage
+            && self.active_run_metrics == other.active_run_metrics
+            && self.divider_notice == other.divider_notice
+    }
+}
+
+impl Eq for SessionState {}
+
 impl SessionState {
     /// Creates an unloaded session state from [`SessionMeta`].
     #[must_use]
@@ -136,7 +163,7 @@ impl SessionState {
             shell_cwd: None,
             sync_status: SessionSyncStatus::SummaryOnly,
             unsaved: false,
-            timeline: Vec::new(),
+            timeline: Arc::new(Vec::new()),
             stream: None,
             activity: SessionActivity::Idle,
             queued_approvals: VecDeque::new(),
@@ -145,6 +172,12 @@ impl SessionState {
             active_run_metrics: None,
             divider_notice: None,
         }
+    }
+
+    /// Returns the timeline for mutation, cloning the shared buffer only when another reference
+    /// (typically the `track_change` before-image) still holds it.
+    pub fn timeline_mut(&mut self) -> &mut Vec<TimelineItem> {
+        Arc::make_mut(&mut self.timeline)
     }
 
     pub(crate) fn begin_run_metrics(&mut self, now: Instant) {
