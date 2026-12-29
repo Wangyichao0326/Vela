@@ -486,3 +486,172 @@ fn oauth_injects_extra_headers_and_rejects_unapproved_dynamic_base_url() -> Test
     let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(1));
     Ok(())
 }
+
+type HeaderBatchLog = Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
+
+fn spawn_multi_header_upstream(
+    rt: &tokio::runtime::Runtime,
+    expected_requests: usize,
+) -> TestResult<(SocketAddr, HeaderBatchLog)> {
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0"))?;
+    let addr = listener.local_addr()?;
+    let captured: HeaderBatchLog = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap_ref = Arc::clone(&captured);
+    rt.spawn(async move {
+        for _ in 0..expected_requests {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let cap = Arc::clone(&cap_ref);
+            let service = service_fn(move |req: Request<Incoming>| {
+                let cap = Arc::clone(&cap);
+                async move {
+                    let headers = req
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.as_str().to_ascii_lowercase(),
+                                v.to_str().unwrap_or_default().to_owned(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if let Ok(mut guard) = cap.lock() {
+                        guard.push(headers);
+                    }
+                    let _ = req.into_body().collect().await?;
+                    let body = json!({
+                        "id": "chatcmpl-copilot",
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "ok" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+                    })
+                    .to_string();
+                    Ok::<_, hyper::Error>(Response::new(Full::new(Bytes::from(body))))
+                }
+            });
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    Ok((addr, captured))
+}
+
+fn spawn_static_copilot_auth_stub(runtime: &mut BusRuntime) -> TestResult {
+    let stub_id = ModuleId::new("config")?;
+    runtime.spawn_module(
+        ModuleSpec::new(stub_id.clone(), ShutdownPhase::Passive),
+        move |bus, mailbox, table| {
+            if let Ok(op) = bus.register_command::<AuthResolveToken>(
+                &stub_id,
+                mailbox.clone(),
+                DeliveryLane::High,
+            ) {
+                table.on_command::<AuthResolveToken>(op, move |_ctx, _env, reply| {
+                    reply.reply(Ok(ResolvedBearerToken {
+                        token: SecretString::new("tid=copilot"),
+                        expires_at_secs: None,
+                        base_url: Some("https://api.business.githubcopilot.com".to_owned()),
+                        extra_headers: vec![(
+                            "Copilot-Integration-Id".to_owned(),
+                            "vscode-chat".to_owned(),
+                        )],
+                    }));
+                });
+            }
+        },
+    )?;
+    Ok(())
+}
+
+fn copilot_message_request(messages: Vec<ConversationMessage>) -> ModelGenerate {
+    ModelGenerate {
+        model_id: "gpt-4.1:github-copilot".into(),
+        expected_config_revision: 1,
+        system_prompt: None,
+        messages,
+        tools: Vec::new(),
+        allow_hosted_web_search: false,
+        cache_hints: None,
+        visibility: ModelVisibility::UserFacing,
+        options: ModelOptions::default(),
+        cancellation: CancellationToken::new(),
+    }
+}
+
+#[test]
+fn copilot_sets_initiator_and_vision_headers_per_request() -> TestResult {
+    use vela_protocol::{ContentPart, ImageInput, Modality, ToolCallId, ToolResult};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let (addr, captured) = spawn_multi_header_upstream(&rt, 2)?;
+    let mut snap = copilot_snapshot();
+    if let Some(cfg) = snap.providers.get_mut("github-copilot") {
+        cfg.models[0].capabilities.input_modalities = vec![Modality::Text, Modality::Image];
+    }
+    let bus = BusHandle::new();
+    let mut runtime = BusRuntime::new(bus.clone());
+    spawn_static_copilot_auth_stub(&mut runtime)?;
+    let _model = spawn_model_module(
+        &mut runtime,
+        ModelModuleConfig::default().with_mock_provider(addr),
+        snap,
+    )?;
+
+    let user_img_req = copilot_message_request(vec![ConversationMessage::user_parts(vec![
+        ContentPart::Image(ImageInput {
+            media_type: "image/png".to_owned(),
+            data: Arc::from("AA=="),
+            width: 1,
+            height: 1,
+        }),
+    ])]);
+    bus.send_command_wait(
+        Envelope::new(TraceContext::new(), user_img_req),
+        Duration::from_secs(5),
+    )??;
+
+    let agent_req = copilot_message_request(vec![
+        ConversationMessage::user_text("check"),
+        ConversationMessage::tool_results(vec![ToolResult::success(
+            ToolCallId::new("c1")?,
+            "files",
+            "done",
+            None,
+        )]),
+    ]);
+    bus.send_command_wait(
+        Envelope::new(TraceContext::new(), agent_req),
+        Duration::from_secs(5),
+    )??;
+
+    let seen = captured.lock().map_err(|_| "mutex poisoned")?.clone();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen[0]
+            .iter()
+            .any(|(k, v)| k == "x-initiator" && v == "user")
+    );
+    assert!(
+        seen[0]
+            .iter()
+            .any(|(k, v)| k == "copilot-vision-request" && v == "true")
+    );
+    assert!(
+        seen[1]
+            .iter()
+            .any(|(k, v)| k == "x-initiator" && v == "agent")
+    );
+    assert!(!seen[1].iter().any(|(k, _)| k == "copilot-vision-request"));
+    let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(1));
+    Ok(())
+}

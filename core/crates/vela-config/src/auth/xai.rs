@@ -7,7 +7,7 @@ use vela_protocol::contracts::config::OAuthScheme;
 
 use super::device_flow::{
     DeviceAuthRequest, DeviceAuthorization, DevicePollRequest, VELA_USER_AGENT, extract_jwt_email,
-    poll_for_token, refresh_oauth_token, request_device_code, split_scopes,
+    poll_for_token, refresh_oauth_token, request_device_code, resolve_scopes,
 };
 use super::providers::resolve_client_id;
 use super::{AccountKey, AuthError, AuthRecord, TokenMaterial, now_epoch_secs};
@@ -99,6 +99,8 @@ pub async fn poll_device_auth(
     )
     .await?;
 
+    let scopes = resolve_scopes(tok.scope.as_deref(), &tok.access_token);
+    ensure_access_scope(&scopes, "account signed in without Grok API access")?;
     let mut record = AuthRecord::new(
         OAuthScheme::Xai,
         account,
@@ -108,7 +110,7 @@ pub async fn poll_device_auth(
             expires_at_secs: tok
                 .expires_in
                 .map(|secs| now_epoch_secs().saturating_add(secs)),
-            scopes: split_scopes(tok.scope.as_deref()),
+            scopes,
         },
     );
     record.client_id = Some(endpoints.client_id.clone());
@@ -144,6 +146,8 @@ pub async fn refresh_tokens(
         ("client_id", client_id),
     ];
     let resp = refresh_oauth_token(client, &endpoints.token_url, &form, &headers(), &key).await?;
+    let scopes = resolve_scopes(resp.scope.as_deref(), &resp.access_token);
+    ensure_access_scope(&scopes, "refreshed token no longer grants Grok API access")?;
     let mut updated = record.clone();
     updated.apply_tokens(TokenMaterial {
         access_token: SecretString::new(resp.access_token),
@@ -151,12 +155,26 @@ pub async fn refresh_tokens(
         expires_at_secs: resp
             .expires_in
             .map(|secs| now_epoch_secs().saturating_add(secs)),
-        scopes: split_scopes(resp.scope.as_deref()),
+        scopes,
     });
     if updated.label.is_none() {
         updated.label = extract_jwt_email(resp.id_token.as_deref());
     }
     Ok(updated)
+}
+
+fn ensure_access_scope(scopes: &[String], detail: &str) -> Result<(), AuthError> {
+    if scopes.is_empty()
+        || scopes
+            .iter()
+            .any(|s| s == "grok-cli:access" || s == "api:access")
+    {
+        return Ok(());
+    }
+    Err(AuthError::MissingScope {
+        scope: "api:access",
+        detail: detail.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -252,5 +270,19 @@ mod tests {
         let _ = bad_server.await;
         assert!(matches!(err, AuthError::ReauthRequired { .. }));
         Ok(())
+    }
+
+    #[test]
+    fn scope_guard_allows_omitted_or_access_scopes_and_rejects_identity_only() {
+        assert!(ensure_access_scope(&[], "missing").is_ok());
+        assert!(ensure_access_scope(&["grok-cli:access".to_owned()], "missing").is_ok());
+        assert!(ensure_access_scope(&["api:access".to_owned()], "missing").is_ok());
+        assert!(matches!(
+            ensure_access_scope(&["openid".to_owned(), "email".to_owned()], "missing"),
+            Err(AuthError::MissingScope {
+                scope: "api:access",
+                ..
+            })
+        ));
     }
 }

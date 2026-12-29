@@ -2,7 +2,9 @@
 
 use vela_core::auth::providers::AuthFlowKind;
 use vela_protocol::SecretString;
-use vela_protocol::contracts::config::{ModelConfigEdit, OAuthBinding, ProviderCredential};
+use vela_protocol::contracts::config::{
+    ModelConfigEdit, OAuthBinding, OPENROUTER_API_BASE_URL, ProviderCredential,
+};
 
 use crate::i18n::UiText;
 use crate::state::effect::StateEffect;
@@ -73,6 +75,12 @@ pub(super) fn save_provider(
             ProviderCredential::Environment(form.key_env.buffer.as_str().trim().to_owned())
         }
         Auth::Inline => {
+            if form.provisioned_openrouter_key
+                && url.trim_end_matches('/') != OPENROUTER_API_BASE_URL
+            {
+                show_error(menu, UiText::key("model-oauth-openrouter-base-url"));
+                return;
+            }
             let key = form.key.buffer.as_str().trim();
             if key.is_empty() {
                 if let Some(frame) = menu.pages.last_mut() {

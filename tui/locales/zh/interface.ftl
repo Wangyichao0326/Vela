@@ -157,6 +157,7 @@ model-oauth-device-help = o 打开浏览器 · c 复制授权码 · u 复制链�
 model-oauth-callback-help = Enter 提交 · Tab 切换字段 · ←→ 移动光标 · Esc 取消
 model-oauth-connected = ✓ 已登录账号（{ $account }），保存供应商即可完成配置。
 model-oauth-openrouter-ready = ✓ 已获取 OpenRouter API Key，保存供应商即可完成配置。
+model-oauth-openrouter-base-url = OpenRouter 浏览器登录仅允许使用基础地址 https://openrouter.ai/api/v1。
 model-oauth-required = 请先完成浏览器登录，再保存供应商。
 model-oauth-failed = 登录失败：{ $error }
 model-env-name = 环境变量名

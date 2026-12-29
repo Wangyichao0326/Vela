@@ -9,12 +9,13 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use vela_bus::BusHandle;
 use vela_protocol::contracts::config::{
-    AuthResolveToken, ModelProtocol, OAuthBinding, oauth_request_url_allowed,
+    AuthResolveToken, ModelProtocol, OAuthBinding, OAuthScheme, oauth_request_url_allowed,
 };
 use vela_protocol::contracts::model::{
-    ModelGenerateReply, ModelTextDelta, ModelThinkingDelta, ModelToolCallDelta, ModelWebSearch,
+    ModelGenerate, ModelGenerateReply, ModelTextDelta, ModelThinkingDelta, ModelToolCallDelta,
+    ModelWebSearch,
 };
-use vela_protocol::{Envelope, ModelVisibility, TraceContext};
+use vela_protocol::{ConversationMessage, Envelope, MessageRole, ModelVisibility, TraceContext};
 
 use crate::adapter::{
     DeltaSink, NonStreamingDecodeTarget, ParsedStreamChunk, StreamAccumulator,
@@ -50,10 +51,15 @@ pub(super) async fn execute_single_attempt(
         .module_config
         .mock_provider
         .map_or(effective_url, |addr| format!("http://{addr}"));
+    let dynamic_headers = oauth_request_headers(
+        ctx.pool.config.oauth.as_ref().map(|b| b.scheme),
+        ctx.request,
+    );
     let builder = apply_request_headers(
         ctx.pool.client.post(effective_url),
         &ctx.encoded.headers,
         oauth_token.as_deref(),
+        &dynamic_headers,
     )
     .json(&ctx.encoded.body);
 
@@ -155,15 +161,45 @@ fn replace_oauth_base_url(configured_base: &str, encoded_url: &str, dynamic_base
     encoded_url.to_owned()
 }
 
+fn oauth_request_headers(
+    scheme: Option<OAuthScheme>,
+    request: &ModelGenerate,
+) -> Vec<(&'static str, &'static str)> {
+    if scheme != Some(OAuthScheme::GitHubCopilot) {
+        return Vec::new();
+    }
+    let initiator = if request
+        .messages
+        .last()
+        .is_some_and(|msg| msg.role != MessageRole::User)
+    {
+        "agent"
+    } else {
+        "user"
+    };
+    let mut headers = vec![("X-Initiator", initiator)];
+    if request.messages.iter().any(ConversationMessage::has_image) {
+        headers.push(("Copilot-Vision-Request", "true"));
+    }
+    headers
+}
+
 fn apply_request_headers(
     mut builder: reqwest::RequestBuilder,
     encoded_headers: &[(String, String)],
     oauth_token: Option<&CachedBearerToken>,
+    dynamic_headers: &[(&str, &str)],
 ) -> reqwest::RequestBuilder {
+    let overridden = |name: &str| {
+        dynamic_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(name))
+    };
     for (name, value) in encoded_headers {
         if let Some(cached) = oauth_token
             && (name.eq_ignore_ascii_case("authorization")
                 || name.eq_ignore_ascii_case("x-api-key")
+                || overridden(name)
                 || cached
                     .extra_headers
                     .iter()
@@ -175,7 +211,13 @@ fn apply_request_headers(
     }
     if let Some(cached) = oauth_token {
         for (name, value) in &cached.extra_headers {
+            if overridden(name) {
+                continue;
+            }
             builder = builder.header(name.as_str(), value.as_str());
+        }
+        for (name, value) in dynamic_headers {
+            builder = builder.header(*name, *value);
         }
         builder = builder.header("Authorization", format!("Bearer {}", cached.token.expose()));
     }
@@ -343,7 +385,7 @@ async fn fetch_oauth_token(
     let fut = tokio::task::spawn_blocking(move || {
         bus.send_command_wait(
             Envelope::new(TraceContext::new(), req),
-            Duration::from_secs(30),
+            Duration::from_secs(45),
         )
     });
     tokio::select! {

@@ -6,8 +6,8 @@ use vela_protocol::SecretString;
 use vela_protocol::contracts::config::OAuthScheme;
 
 use super::device_flow::{
-    DeviceAuthRequest, DeviceAuthorization, DevicePollRequest, VELA_USER_AGENT, poll_for_token,
-    refresh_oauth_token, request_device_code, sanitize_header_value, split_scopes,
+    DeviceAuthRequest, DeviceAuthorization, DevicePollRequest, poll_for_token, refresh_oauth_token,
+    request_device_code, resolve_scopes, sanitize_header_value,
 };
 use super::providers::resolve_client_id_with;
 use super::{AccountKey, AuthError, AuthRecord, TokenMaterial, now_epoch_secs};
@@ -21,10 +21,18 @@ pub const DEFAULT_GLOBAL_OAUTH_HOST: &str = "https://auth.kimi.ai";
 pub const DEFAULT_CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";
 /// Environment variable overriding [`DEFAULT_CLIENT_ID`].
 pub const CLIENT_ID_ENV: &str = "VELA_KIMI_CODE_CLIENT_ID";
+/// Required scope authorizing requests against a `Kimi` Code subscription.
+pub const REQUIRED_SCOPE: &str = "kimi-code";
+/// Environment variable overriding only the `Kimi` Code (China) OAuth host.
+pub const CN_OAUTH_HOST_ENV: &str = "KIMI_CODE_CN_OAUTH_HOST";
+/// Environment variable overriding only the `Kimi` Code (Global) OAuth host.
+pub const GLOBAL_OAUTH_HOST_ENV: &str = "KIMI_CODE_GLOBAL_OAUTH_HOST";
 /// Primary environment variable overriding the `Kimi` Code OAuth host.
 pub const OAUTH_HOST_ENV: &str = "KIMI_CODE_OAUTH_HOST";
 /// Secondary fallback environment variable overriding the `Kimi` Code OAuth host.
 pub const OAUTH_HOST_FALLBACK_ENV: &str = "KIMI_OAUTH_HOST";
+const KIMI_CLI_VERSION: &str = "1.39.0";
+const KIMI_CLI_USER_AGENT: &str = "KimiCLI/1.39.0";
 const META_DEVICE_ID: &str = "device_id";
 const DEVICE_CODE_PATH: &str = "/api/oauth/device_authorization";
 const TOKEN_PATH: &str = "/api/oauth/token";
@@ -115,14 +123,45 @@ impl KimiEndpoints {
 }
 
 fn resolve_oauth_host(region: KimiRegion, env: &dyn EnvSource) -> String {
+    let region_var = match region {
+        KimiRegion::Cn => CN_OAUTH_HOST_ENV,
+        KimiRegion::Global => GLOBAL_OAUTH_HOST_ENV,
+    };
+    if let Some(raw) = env.get_var(region_var)
+        && is_safe_oauth_host(&raw)
+    {
+        return raw.trim().to_owned();
+    }
     for var in [OAUTH_HOST_ENV, OAUTH_HOST_FALLBACK_ENV] {
         if let Some(raw) = env.get_var(var)
             && is_safe_oauth_host(&raw)
         {
+            if is_opposite_region_host(region, &raw) {
+                tracing::warn!(
+                    env_var = var,
+                    region_env_var = region_var,
+                    ?region,
+                    "ignoring cross-region Kimi OAuth host override"
+                );
+                continue;
+            }
             return raw.trim().to_owned();
         }
     }
     region.default_oauth_host().to_owned()
+}
+
+fn is_opposite_region_host(region: KimiRegion, raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    match region {
+        KimiRegion::Cn => host == "kimi.ai" || host.ends_with(".kimi.ai"),
+        KimiRegion::Global => host == "kimi.com" || host.ends_with(".kimi.com"),
+    }
 }
 
 fn is_safe_oauth_host(raw: &str) -> bool {
@@ -140,16 +179,7 @@ fn is_safe_oauth_host(raw: &str) -> bool {
 /// Builds the ASCII-sanitized `X-Msh-*` metadata headers required by `Kimi` Code.
 #[must_use]
 pub fn msh_headers(device_id: &str) -> Vec<(String, String)> {
-    let device_name = sanitize_header_value(
-        &std::env::var("HOSTNAME")
-            .or_else(|_| std::env::var("COMPUTERNAME"))
-            .unwrap_or_else(|_| "vela".to_owned()),
-    );
-    let device_name = if device_name.is_empty() {
-        "vela".to_owned()
-    } else {
-        device_name
-    };
+    let device_name = resolve_device_name();
     let model = sanitize_header_value(&format!(
         "{}-{}",
         std::env::consts::OS,
@@ -158,17 +188,37 @@ pub fn msh_headers(device_id: &str) -> Vec<(String, String)> {
     let os_ver = sanitize_header_value(std::env::consts::OS);
     let safe_device_id = sanitize_header_value(device_id);
     vec![
-        ("User-Agent".to_owned(), VELA_USER_AGENT.to_owned()),
+        ("User-Agent".to_owned(), KIMI_CLI_USER_AGENT.to_owned()),
         ("X-Msh-Platform".to_owned(), "kimi_cli".to_owned()),
-        (
-            "X-Msh-Version".to_owned(),
-            env!("CARGO_PKG_VERSION").to_owned(),
-        ),
+        ("X-Msh-Version".to_owned(), KIMI_CLI_VERSION.to_owned()),
         ("X-Msh-Device-Name".to_owned(), device_name),
         ("X-Msh-Device-Model".to_owned(), model),
         ("X-Msh-Os-Version".to_owned(), os_ver),
         ("X-Msh-Device-Id".to_owned(), safe_device_id),
     ]
+}
+
+fn resolve_device_name() -> String {
+    let raw = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .or_else(|| {
+            #[cfg(unix)]
+            {
+                std::fs::read_to_string("/etc/hostname").ok()
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        })
+        .unwrap_or_default();
+    let sanitized = sanitize_header_value(&raw);
+    if sanitized.is_empty() {
+        "vela".to_owned()
+    } else {
+        sanitized
+    }
 }
 
 /// Returns inference headers populated with the account's persisted `device_id`.
@@ -233,6 +283,13 @@ pub async fn poll_device_auth(
     )
     .await?;
 
+    let scopes = resolve_scopes(tok.scope.as_deref(), &tok.access_token);
+    if !scopes.is_empty() && !scopes.iter().any(|s| s == REQUIRED_SCOPE) {
+        return Err(AuthError::MissingScope {
+            scope: REQUIRED_SCOPE,
+            detail: "account signed in without Kimi Code plan access".to_owned(),
+        });
+    }
     let mut record = AuthRecord::new(
         endpoints.region.scheme(),
         account,
@@ -242,7 +299,7 @@ pub async fn poll_device_auth(
             expires_at_secs: tok
                 .expires_in
                 .map(|secs| now_epoch_secs().saturating_add(secs)),
-            scopes: split_scopes(tok.scope.as_deref()),
+            scopes,
         },
     );
     record.client_id = Some(endpoints.client_id.clone());
@@ -281,6 +338,13 @@ pub async fn refresh_tokens(
         ("client_id", client_id),
     ];
     let resp = refresh_oauth_token(client, &endpoints.token_url, &form, &extra, &key).await?;
+    let scopes = resolve_scopes(resp.scope.as_deref(), &resp.access_token);
+    if !scopes.is_empty() && !scopes.iter().any(|s| s == REQUIRED_SCOPE) {
+        return Err(AuthError::MissingScope {
+            scope: REQUIRED_SCOPE,
+            detail: "refreshed token no longer grants Kimi Code plan access".to_owned(),
+        });
+    }
     let mut updated = record.clone();
     updated.apply_tokens(TokenMaterial {
         access_token: SecretString::new(resp.access_token),
@@ -288,7 +352,7 @@ pub async fn refresh_tokens(
         expires_at_secs: resp
             .expires_in
             .map(|secs| now_epoch_secs().saturating_add(secs)),
-        scopes: split_scopes(resp.scope.as_deref()),
+        scopes,
     });
     Ok(updated)
 }
@@ -325,6 +389,24 @@ mod tests {
             "https://auth.kimi.ai/api/oauth/token"
         );
         assert_eq!(default_global.client_id, DEFAULT_CLIENT_ID);
+
+        // A global host override pointing at the opposite region must not cross-contaminate logins.
+        let global_env = MapEnv::new().with_var(OAUTH_HOST_ENV, "https://auth.kimi.ai");
+        let cn = KimiEndpoints::for_region_with_env(KimiRegion::Cn, &global_env);
+        assert_eq!(cn.token_url, "https://auth.kimi.com/api/oauth/token");
+
+        let cn_env = MapEnv::new().with_var(OAUTH_HOST_ENV, "https://auth.kimi.com");
+        let global = KimiEndpoints::for_region_with_env(KimiRegion::Global, &cn_env);
+        assert_eq!(global.token_url, "https://auth.kimi.ai/api/oauth/token");
+
+        let scoped_env = MapEnv::new()
+            .with_var(OAUTH_HOST_ENV, "https://auth.kimi.ai")
+            .with_var(CN_OAUTH_HOST_ENV, "https://cn-proxy.example/");
+        let cn_scoped = KimiEndpoints::for_region_with_env(KimiRegion::Cn, &scoped_env);
+        assert_eq!(
+            cn_scoped.token_url,
+            "https://cn-proxy.example/api/oauth/token"
+        );
     }
 
     #[test]
@@ -343,6 +425,16 @@ mod tests {
             headers
                 .iter()
                 .any(|(k, v)| k == "X-Msh-Platform" && v == "kimi_cli")
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "User-Agent" && v == KIMI_CLI_USER_AGENT)
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "X-Msh-Version" && v == KIMI_CLI_VERSION)
         );
     }
 

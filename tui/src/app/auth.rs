@@ -111,17 +111,19 @@ fn parse_account_flags(
             "--account" => {
                 let next = args
                     .get(i + 1)
-                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
                     .ok_or_else(|| "--account requires a non-empty value".to_owned())?;
-                account.clone_from(next);
+                next.clone_into(&mut account);
                 i += 1;
             }
             flag => {
                 if let Some(val) = flag.strip_prefix("--account=") {
-                    if val.trim().is_empty() {
+                    let trimmed = val.trim();
+                    if trimmed.is_empty() {
                         return Err("--account requires a non-empty value".to_owned());
                     }
-                    val.clone_into(&mut account);
+                    trimmed.clone_into(&mut account);
                 } else {
                     return Err(format!(
                         "unknown flag `{flag}` for `vela auth {subcommand}`"
@@ -395,7 +397,7 @@ mod tests {
                 "login".to_owned(),
                 "copilot".to_owned(),
                 "--account".to_owned(),
-                "work".to_owned(),
+                " work ".to_owned(),
                 "--no-browser".to_owned(),
             ]),
             Ok(AuthCliCommand::Login {
@@ -403,6 +405,18 @@ mod tests {
                     .unwrap_or(&providers::OAUTH_PROVIDERS[0]),
                 account: "work".to_owned(),
                 no_browser: true,
+            })
+        );
+        assert_eq!(
+            parse_auth_args(&[
+                "login".to_owned(),
+                "xai".to_owned(),
+                "--account= personal ".to_owned(),
+            ]),
+            Ok(AuthCliCommand::Login {
+                provider: providers::by_preset_id("xai").unwrap_or(&providers::OAUTH_PROVIDERS[0]),
+                account: "personal".to_owned(),
+                no_browser: false,
             })
         );
         assert!(parse_auth_args(&[]).is_err());

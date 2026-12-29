@@ -60,13 +60,17 @@ pub(super) fn edit_text(menu: &mut ModelMenu, rows: Vec<Row>, edit: TextEdit) {
             }
         };
         if changed {
-            if matches!(
-                (&frame.page, field),
-                (Page::ProviderForm(_), FormField::OAuthAccount)
-            ) && let Page::ProviderForm(form) = &mut frame.page
-            {
-                form.oauth_ready = false;
-                form.oauth_label = None;
+            if let Page::ProviderForm(form) = &mut frame.page {
+                match field {
+                    FormField::OAuthAccount => {
+                        form.oauth_ready = false;
+                        form.oauth_label = None;
+                    }
+                    FormField::ApiKey if form.auth == Auth::Inline => {
+                        form.provisioned_openrouter_key = false;
+                    }
+                    _ => {}
+                }
             }
             frame.dirty = true;
             frame.status.clear();

@@ -156,11 +156,21 @@ impl AuthRefresher {
 }
 
 fn build_resolved_token(record: &AuthRecord) -> ResolvedBearerToken {
-    let base_url = record
-        .api_base_url
-        .as_deref()
-        .filter(|url| oauth_base_url_allowed(record.scheme, url))
-        .map(str::to_owned);
+    let base_url = record.api_base_url.as_deref().and_then(|url| {
+        if oauth_base_url_allowed(record.scheme, url) {
+            return Some(url.to_owned());
+        }
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "<invalid>".to_owned());
+        tracing::warn!(
+            scheme = %record.scheme.as_str(),
+            host = %host,
+            "ignoring unapproved persisted OAuth api_base_url"
+        );
+        None
+    });
     let extra_headers = match record.scheme {
         OAuthScheme::OpenAiChatGpt | OAuthScheme::Xai => Vec::new(),
         OAuthScheme::KimiCodeCn | OAuthScheme::KimiCodeGlobal => kimi::inference_headers(record),

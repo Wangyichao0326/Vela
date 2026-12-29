@@ -172,6 +172,8 @@ struct AuthFile {
     version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
     #[serde(default)]
     accounts: BTreeMap<String, AuthRecord>,
 }
@@ -185,6 +187,7 @@ impl Default for AuthFile {
         Self {
             version: AUTH_FILE_VERSION,
             host_id: None,
+            device_id: None,
             accounts: BTreeMap::new(),
         }
     }
@@ -265,14 +268,24 @@ impl AuthStore {
         Ok(normalized)
     }
 
-    /// Returns a persistent bare UUID device identifier derived from [`Self::host_id`].
+    /// Returns a persistent bare UUID device identifier independent from [`Self::host_id`].
     ///
     /// # Errors
     ///
     /// Returns [`AuthError::Store`] if locking, reading, or atomic persistence fails.
     pub fn device_id(&self) -> Result<String, AuthError> {
-        let host = self.host_id()?;
-        Ok(host.strip_prefix("urn:uuid:").unwrap_or(&host).to_owned())
+        let _guard = config_guard(&self.path, true).map_err(|err| AuthError::Store(err.message))?;
+        let mut file = read_auth_file(&self.path)?;
+        if let Some(existing) = file.device_id.as_deref()
+            && let Ok(parsed) = uuid::Uuid::parse_str(existing.trim())
+        {
+            return Ok(parsed.to_string());
+        }
+        let generated = uuid::Uuid::new_v4().to_string();
+        file.version = AUTH_FILE_VERSION;
+        file.device_id = Some(generated.clone());
+        write_auth_file(&self.path, &file)?;
+        Ok(generated)
     }
 
     /// Inserts or replaces an account record atomically with `0600` permissions on Unix.
@@ -507,6 +520,11 @@ mod tests {
         let normalized = legacy_store.host_id()?;
         assert_eq!(normalized, format!("urn:uuid:{bare}"));
         assert_eq!(legacy_store.host_id()?, normalized);
+
+        let device_id = store.device_id()?;
+        uuid::Uuid::parse_str(&device_id)?;
+        assert_eq!(store.device_id()?, device_id);
+        assert_ne!(format!("urn:uuid:{device_id}"), generated);
         Ok(())
     }
 

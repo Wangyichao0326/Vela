@@ -274,6 +274,12 @@ fn handle_callback_request(
             // Stray or stale callback: leave the pending login untouched.
             return html_response(StatusCode::BAD_REQUEST, ERROR_HTML);
         }
+    } else if !url
+        .query_pairs()
+        .any(|(key, value)| matches!(key.as_ref(), "code" | "error") && !value.is_empty())
+    {
+        // Stray request without an authorization result: leave the pending login untouched.
+        return html_response(StatusCode::BAD_REQUEST, ERROR_HTML);
     }
     let parsed = extract_callback_params(&url, expected_state);
     let ok = parsed.is_ok();
@@ -372,6 +378,38 @@ mod tests {
 
         let params = wait_task.await??;
         assert_eq!(params.code, "secret-code");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loopback_server_without_state_ignores_stray_empty_callback() -> TestResult {
+        let server = CallbackServer::bind_loopback().await?;
+        let base = server
+            .redirect_uri()
+            .trim_end_matches(CALLBACK_PATH)
+            .to_owned();
+        let cancel = CancellationToken::new();
+        let wait_task = tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                server
+                    .wait_for_callback(None, Duration::from_secs(5), &cancel)
+                    .await
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let stray = client.get(format!("{base}/callback")).send().await?;
+        assert_eq!(stray.status(), StatusCode::BAD_REQUEST);
+
+        let cb = client
+            .get(format!("{base}/callback?code=or-code"))
+            .send()
+            .await?;
+        assert_eq!(cb.status(), StatusCode::OK);
+
+        let params = wait_task.await??;
+        assert_eq!(params.code, "or-code");
         Ok(())
     }
 }

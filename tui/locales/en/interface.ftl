@@ -157,6 +157,7 @@ model-oauth-device-help = o Open browser · c Copy code · u Copy URL · Esc Can
 model-oauth-callback-help = Enter Submit · Tab Next field · ←→ Cursor · Esc Cancel
 model-oauth-connected = ✓ Signed in ({ $account }). Save the provider to finish.
 model-oauth-openrouter-ready = ✓ OpenRouter API key provisioned. Save the provider to finish.
+model-oauth-openrouter-base-url = OpenRouter browser sign-in requires base URL https://openrouter.ai/api/v1.
 model-oauth-required = Complete browser sign-in before saving this provider.
 model-oauth-failed = Sign-in failed: { $error }
 model-env-name = Environment variable name

@@ -87,6 +87,7 @@ pub(crate) struct ProviderForm {
     pub(crate) auth: Auth,
     pub(crate) oauth_ready: bool,
     pub(crate) oauth_label: Option<String>,
+    pub(crate) provisioned_openrouter_key: bool,
 }
 
 impl ProviderForm {
@@ -135,6 +136,7 @@ impl ProviderForm {
             },
             oauth_ready: false,
             oauth_label: None,
+            provisioned_openrouter_key: false,
         }
     }
 }

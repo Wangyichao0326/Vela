@@ -156,9 +156,10 @@ async fn run_openrouter_pkce(
         openrouter::DEFAULT_AUTHORIZE_URL,
         &redirect_uri,
         &pkce.challenge,
+        &pkce.state,
     )?;
     let callback = interaction
-        .await_pkce_callback(server, auth_url, None, cancel)
+        .await_pkce_callback(server, auth_url, Some(pkce.state.clone()), cancel)
         .await?;
     let client = http_client();
     let api_key = cancellable(

@@ -7,8 +7,8 @@ use vela_protocol::SecretString;
 use vela_protocol::contracts::config::{OAuthScheme, oauth_base_url_allowed};
 
 use super::device_flow::{
-    DeviceAuthRequest, DeviceAuthorization, DevicePollRequest, VELA_USER_AGENT, poll_for_token,
-    request_device_code, split_scopes,
+    DeviceAuthRequest, DeviceAuthorization, DevicePollRequest, poll_for_token, request_device_code,
+    split_scopes,
 };
 use super::providers::resolve_client_id;
 use super::{AccountKey, AuthError, AuthRecord, TokenMaterial, now_epoch_secs};
@@ -28,6 +28,7 @@ pub const DEFAULT_SCOPES: &str = "read:user";
 
 const EDITOR_VERSION: &str = "vscode/1.99.0";
 const EDITOR_PLUGIN_VERSION: &str = "copilot-chat/0.26.7";
+const COPILOT_USER_AGENT: &str = "GitHubCopilotChat/0.26.7";
 const COPILOT_INTEGRATION_ID: &str = "vscode-chat";
 const OPENAI_INTENT: &str = "conversation-panel";
 const GITHUB_API_VERSION: &str = "2025-04-01";
@@ -60,7 +61,7 @@ impl Default for CopilotEndpoints {
 #[must_use]
 pub fn inference_headers() -> Vec<(String, String)> {
     vec![
-        ("User-Agent".to_owned(), VELA_USER_AGENT.to_owned()),
+        ("User-Agent".to_owned(), COPILOT_USER_AGENT.to_owned()),
         ("Editor-Version".to_owned(), EDITOR_VERSION.to_owned()),
         (
             "Editor-Plugin-Version".to_owned(),
@@ -106,7 +107,7 @@ pub async fn start_device_auth(
     client: &Client,
     endpoints: &CopilotEndpoints,
 ) -> Result<DeviceAuthorization, AuthError> {
-    let extra = vec![("User-Agent".to_owned(), VELA_USER_AGENT.to_owned())];
+    let extra = vec![("User-Agent".to_owned(), COPILOT_USER_AGENT.to_owned())];
     request_device_code(
         client,
         &DeviceAuthRequest {
@@ -137,7 +138,7 @@ pub async fn poll_and_exchange(
     auth: &DeviceAuthorization,
     cancel: &CancellationToken,
 ) -> Result<AuthRecord, AuthError> {
-    let extra = vec![("User-Agent".to_owned(), VELA_USER_AGENT.to_owned())];
+    let extra = vec![("User-Agent".to_owned(), COPILOT_USER_AGENT.to_owned())];
     let gh_tok = poll_for_token(
         client,
         &DevicePollRequest {
@@ -182,8 +183,9 @@ pub async fn poll_and_exchange(
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::ReauthRequired`] if the primary token is missing, revoked, or lacks Copilot
-/// entitlement, or [`AuthError::Http`] / [`AuthError::Protocol`] on other failures.
+/// Returns [`AuthError::ReauthRequired`] if the primary token is missing or rejected with HTTP 401,
+/// [`AuthError::Protocol`] if the account lacks Copilot entitlement (HTTP 403/404) or returns
+/// malformed data, or [`AuthError::Http`] on other failures.
 pub async fn refresh_tokens(
     client: &Client,
     endpoints: &CopilotEndpoints,
@@ -235,14 +237,17 @@ async fn exchange_copilot_token(
         .await
         .map_err(|err| AuthError::Http(format!("GitHub Copilot token exchange failed: {err}")))?;
     let status = resp.status();
-    if matches!(
-        status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
-    ) {
+    if status == StatusCode::UNAUTHORIZED {
         return Err(AuthError::ReauthRequired {
             key: key.to_string(),
-            reason: format!("HTTP {}", status.as_u16()),
+            reason: "HTTP 401".to_owned(),
         });
+    }
+    if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+        return Err(AuthError::Protocol(format!(
+            "GitHub account lacks Copilot access or entitlement (HTTP {}); verify your Copilot subscription or organization policy",
+            status.as_u16()
+        )));
     }
     if !status.is_success() {
         return Err(AuthError::Http(format!(
@@ -271,7 +276,21 @@ fn session_expiry(resp: &CopilotTokenResponse) -> Option<u64> {
 
 fn approved_api_base_url(endpoints: Option<&CopilotApiEndpoints>) -> Option<String> {
     let raw = endpoints?.api.as_deref()?.trim().trim_end_matches('/');
-    oauth_base_url_allowed(OAuthScheme::GitHubCopilot, raw).then(|| raw.to_owned())
+    if raw.is_empty() {
+        return None;
+    }
+    if oauth_base_url_allowed(OAuthScheme::GitHubCopilot, raw) {
+        return Some(raw.to_owned());
+    }
+    let host = reqwest::Url::parse(raw)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "<invalid>".to_owned());
+    tracing::warn!(
+        host = %host,
+        "ignoring unapproved GitHub Copilot API endpoint returned by token exchange"
+    );
+    None
 }
 
 #[cfg(test)]
@@ -342,7 +361,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_exchanges_github_token_updates_endpoint_and_maps_403() -> TestResult {
+    async fn refresh_exchanges_github_token_updates_endpoint_and_maps_401_vs_403() -> TestResult {
         let (ok_url, server) = spawn_status_server(
             StatusCode::OK,
             br#"{"token":"tid=fresh","expires_at":1999999999,"endpoints":{"api":"https://api.business.githubcopilot.com"}}"#,
@@ -376,6 +395,19 @@ mod tests {
             Some("https://api.business.githubcopilot.com")
         );
 
+        let (unauth_url, unauth_server) =
+            spawn_status_server(StatusCode::UNAUTHORIZED, b"").await?;
+        let unauth_ep = CopilotEndpoints {
+            copilot_token_url: unauth_url,
+            ..endpoints.clone()
+        };
+        let err = refresh_tokens(&Client::new(), &unauth_ep, &refreshed)
+            .await
+            .err()
+            .ok_or("expected reauth error on 401")?;
+        let _ = unauth_server.await;
+        assert!(matches!(err, AuthError::ReauthRequired { .. }));
+
         let (deny_url, deny_server) = spawn_status_server(StatusCode::FORBIDDEN, b"").await?;
         let deny_ep = CopilotEndpoints {
             copilot_token_url: deny_url,
@@ -384,9 +416,10 @@ mod tests {
         let err = refresh_tokens(&Client::new(), &deny_ep, &refreshed)
             .await
             .err()
-            .ok_or("expected reauth error on 403")?;
+            .ok_or("expected entitlement error on 403")?;
         let _ = deny_server.await;
-        assert!(matches!(err, AuthError::ReauthRequired { .. }));
+        assert!(matches!(err, AuthError::Protocol(_)));
+        assert!(err.to_string().contains("entitlement"));
         Ok(())
     }
 }

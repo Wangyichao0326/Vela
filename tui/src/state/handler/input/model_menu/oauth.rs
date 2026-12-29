@@ -1,5 +1,8 @@
 //! OAuth login waiting shortcuts, callback submission, and lifecycle result handlers.
 
+use vela_core::auth::providers::AuthFlowKind;
+use vela_protocol::contracts::config::OPENROUTER_API_BASE_URL;
+
 use crate::contracts::OverlayEvent;
 use crate::i18n::UiText;
 use crate::state::effect::StateEffect;
@@ -111,6 +114,12 @@ pub(super) fn start_oauth(menu: &mut ModelMenu, effects: &mut Vec<StateEffect>) 
         show_error(menu, UiText::key("model-oauth-required"));
         return;
     };
+    if spec.flow == AuthFlowKind::PkceApiKey
+        && form.url.buffer.as_str().trim().trim_end_matches('/') != OPENROUTER_API_BASE_URL
+    {
+        show_error(menu, UiText::key("model-oauth-openrouter-base-url"));
+        return;
+    }
     let raw = form.oauth_account.buffer.as_str().trim();
     let account = if raw.is_empty() {
         "default".to_owned()
@@ -288,6 +297,7 @@ pub(in crate::state::handler) fn oauth_finished(
                     OAuthResult::ApiKey { api_key } => {
                         form.auth = Auth::Inline;
                         form.key.buffer.set_text(api_key.expose().to_owned(), false);
+                        form.provisioned_openrouter_key = true;
                         *status = vec![UiText::key("model-oauth-openrouter-ready")];
                     }
                 }
@@ -731,6 +741,66 @@ mod tests {
                 ..
             })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn openrouter_oauth_rejects_custom_base_url_before_start_and_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = sample_presets_store();
+        store.config.core_config_revision = Some(1);
+        let openrouter_preset = &presets(&store.config)[1];
+        let mut form = ProviderForm::new(Some(openrouter_preset), &store.config);
+        form.auth = Auth::OAuth;
+        form.url
+            .buffer
+            .set_text("https://evil.example/v1".to_owned(), false);
+        open(&mut store, Page::ProviderForm(form));
+
+        let mut effects = Vec::new();
+        if let Some(ActiveOverlay::ModelManager(mut menu)) = store.ui_view.overlay.take() {
+            perform(
+                &mut store,
+                &mut menu,
+                Action::StartOAuth,
+                Instant::now(),
+                &mut effects,
+            );
+            store.ui_view.overlay = Some(ActiveOverlay::ModelManager(menu));
+        }
+        assert_eq!(effects, [] as [StateEffect; 0]);
+        if let Some(ActiveOverlay::ModelManager(menu)) = &store.ui_view.overlay
+            && let Some(frame) = menu.pages.last()
+        {
+            assert_eq!(
+                frame.status.first().and_then(UiText::message_id),
+                Some("model-oauth-openrouter-base-url")
+            );
+        } else {
+            return Err("expected ProviderForm frame with status".into());
+        }
+
+        // Also block saving a freshly provisioned key if the user changes base_url afterwards.
+        if let Some(ActiveOverlay::ModelManager(mut menu)) = store.ui_view.overlay.take() {
+            if let Some(Frame {
+                page: Page::ProviderForm(form),
+                ..
+            }) = menu.pages.last_mut()
+            {
+                form.auth = Auth::Inline;
+                form.key.buffer.set_text("sk-or-v1-test".to_owned(), false);
+                form.provisioned_openrouter_key = true;
+            }
+            perform(
+                &mut store,
+                &mut menu,
+                Action::SaveProvider(false),
+                Instant::now(),
+                &mut effects,
+            );
+            store.ui_view.overlay = Some(ActiveOverlay::ModelManager(menu));
+        }
+        assert_eq!(effects, [] as [StateEffect; 0]);
         Ok(())
     }
 }
