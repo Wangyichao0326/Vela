@@ -110,7 +110,9 @@ function copyLicenseAndChmod(srcDir) {
   fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(srcDir, 'LICENSE'));
 }
 
-// 启动器：直接 spawn 平台子包里的原生二进制（不经过 shell / .cmd），保证 TUI 信号与退出码透传
+// 启动器：直接 spawn 平台子包里的原生二进制（不经过 shell / .cmd），保证 TUI 信号与退出码透传。
+// 在 POSIX 下首次从已安装的平台子包启动时，会原子将自身替换为指向原生二进制的相对软链；
+// 无需 postinstall（避免 npm 12+ / pnpm 10+ 拦截脚本告警），第二次及以后启动不再经过 node 进程。
 function launcherJs() {
   return `#!/usr/bin/env node
 'use strict';
@@ -127,7 +129,7 @@ const exeName = process.platform === 'win32' ? 'vela.exe' : 'vela';
 function findBinary() {
   try {
     const pkgJson = require.resolve(\`\${pkgName}/package.json\`);
-    return path.join(path.dirname(pkgJson), 'bin', exeName);
+    return { path: path.join(path.dirname(pkgJson), 'bin', exeName), installed: true };
   } catch {}
 
   // 未走 npm 安装时的本地回退（兼容 dist/npm/vela/bin 等嵌套位置）
@@ -136,22 +138,55 @@ function findBinary() {
     const segs = Array(depth).fill('..');
     for (const base of ['release', path.join('x86_64-unknown-linux-musl', 'release')]) {
       const candidate = path.resolve(__dirname, ...segs, 'target', base, devName);
-      if (fs.existsSync(candidate)) return candidate;
+      if (fs.existsSync(candidate)) return { path: candidate, installed: false };
     }
   }
   return null;
 }
 
-const bin = findBinary();
-if (!bin || !fs.existsSync(bin)) {
+function tryReplaceWithSymlink(targetBin) {
+  if (process.platform === 'win32') return;
+  try {
+    try {
+      fs.chmodSync(targetBin, 0o755);
+    } catch {}
+
+    const launcherPath = __filename;
+    const relTarget = path.relative(path.dirname(launcherPath), targetBin);
+    if (!relTarget || relTarget === path.basename(launcherPath)) return;
+
+    try {
+      const stat = fs.lstatSync(launcherPath);
+      if (stat.isSymbolicLink() && fs.readlinkSync(launcherPath) === relTarget) return;
+    } catch {}
+
+    const tmpPath = path.join(path.dirname(launcherPath), \`.\${path.basename(launcherPath)}.\${process.pid}.tmp\`);
+    try {
+      fs.symlinkSync(relTarget, tmpPath);
+      fs.renameSync(tmpPath, launcherPath);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {}
+      throw err;
+    }
+  } catch {
+    // 链接失败（如只读全局目录）时保留 JS 启动器，绝不阻塞启动
+  }
+}
+
+const found = findBinary();
+if (!found || !fs.existsSync(found.path)) {
   console.error(
-    \`[vela] Native binary package \${pkgName} for \${suffix} was not found.\n\` +
+    \`[vela] Native binary package \${pkgName} for \${suffix} was not found.\\n\` +
     'Make sure optional dependencies were not skipped (--no-optional / --omit=optional) and reinstall @vela-ai-agent/vela.'
   );
   process.exit(1);
 }
 
-const child = spawn(bin, process.argv.slice(2), { stdio: 'inherit', windowsHide: false });
+if (found.installed) tryReplaceWithSymlink(found.path);
+
+const child = spawn(found.path, process.argv.slice(2), { stdio: 'inherit', windowsHide: false });
 
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(sig, () => {
