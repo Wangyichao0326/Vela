@@ -170,6 +170,18 @@ fn check_route(
     Ok(())
 }
 
+/// Consumes a `resume` continuation handle. Only `files` calls carry one.
+fn take_page(
+    pages: &mut crate::run::pages::Pages,
+    call: &ToolCall,
+) -> Result<Option<crate::run::pages::Stored>, ModelFacingError> {
+    if call.name == "files" {
+        pages.take(call)
+    } else {
+        Ok(None)
+    }
+}
+
 fn pop_next_allowed_tool(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     run_id: &RunId,
@@ -181,6 +193,7 @@ fn pop_next_allowed_tool(
         }
         let trace = run.trace_step();
         let allowlist = run.profile.tool_allowlist.with_baseline_tools();
+        let caller_model_id = run.profile.model_id.clone();
         let cancellation = run.cancellation.clone();
         let StepPhase::ExecutingTools(exec) = &mut run.phase else {
             return None;
@@ -224,17 +237,13 @@ fn pop_next_allowed_tool(
         } else {
             None
         };
-        let resume = if call.name == "files" {
-            match run.pages.take(&call) {
-                Ok(page) => page,
-                Err(error) => {
-                    let result = ToolResult::from_error(call.id.clone(), call.name.clone(), error);
-                    record_failed_slot(exec, &ctx.bus, &trace, item.slot_idx, result);
-                    continue;
-                }
+        let resume = match take_page(&mut run.pages, &call) {
+            Ok(page) => page,
+            Err(error) => {
+                let result = ToolResult::from_error(call.id.clone(), call.name.clone(), error);
+                record_failed_slot(exec, &ctx.bus, &trace, item.slot_idx, result);
+                continue;
             }
-        } else {
-            None
         };
         exec.in_flight_normal = Some(item.slot_idx);
         exec.in_flight_limit = exec.refresh_slot_limit();
@@ -247,6 +256,7 @@ fn pop_next_allowed_tool(
                 tool_call: call,
                 tool_allowlist: allowlist,
                 timeout_override_ms: None,
+                caller_model_id: Some(caller_model_id),
                 cancellation,
             },
             activation,

@@ -1,7 +1,7 @@
 //! Resolve only native functions here. Extension definitions belong to conversation history.
 
 use vela_protocol::contracts::tool::{
-    INVOKE_TOOL, READ_SKILL_PAGE, ToolDescriptorSummary, WEB_SEARCH,
+    INVOKE_TOOL, READ_SKILL_PAGE, ToolDescriptorSummary, ToolExecutionMode, WEB_SEARCH,
 };
 use vela_protocol::{ModelCapabilities, ToolExposure, ToolFilter, ToolRiskLevel, ToolSchema};
 
@@ -41,6 +41,13 @@ pub(crate) fn select_tools(params: &ToolSelectionParams<'_>) -> SelectedTools {
             continue;
         }
         match tool.exposure {
+            ToolExposure::Core
+                if name == WEB_SEARCH && tool.mode == ToolExecutionMode::SessionWebSearch =>
+            {
+                if params.capabilities.hosted_web_search {
+                    selected.schemas.push(tool.schema.clone());
+                }
+            }
             ToolExposure::Core => selected.schemas.push(tool.schema.clone()),
             ToolExposure::ProviderHosted if name == WEB_SEARCH => {
                 selected.allow_hosted_web_search = params.capabilities.hosted_web_search;

@@ -93,7 +93,7 @@ async fn run_generate(mut dispatch: GenerateDispatch, bus: &BusHandle, metrics: 
     let snapshot = dispatch.snapshot.load_full();
     let search = dispatch.request.visibility == ModelVisibility::SearchTool;
     if !search {
-        crate::search::select_mode(&mut dispatch.request, &snapshot.web_search);
+        crate::search::select_mode(&mut dispatch.request, &snapshot);
     }
     // Only search tools own a private continuation loop. Normal pauses belong to Orchestrator.
     let mut usage = TokenUsage::default();

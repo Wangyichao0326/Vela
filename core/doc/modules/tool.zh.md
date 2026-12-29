@@ -99,7 +99,7 @@ ToolList (Command)
 └── filter: Option<ToolFilter>         // 可选按白名单/黑名单过滤；None 时返回全部已注册工具
 ```
 
-**回信（`Result<Vec<ToolDescriptorSummary>, SystemError>`）**：每项包含 `registration_id: u64`、`schema: ToolSchema`、`risk_level: ToolRiskLevel`、`exposure: ToolExposure`（`Core` / `Extension` / `ProviderHosted` / `InternalOnly`）、`main_session_only: bool` 与 `mode: ToolExecutionMode`（`ModeA` / `ModeB` / `FilesystemPlan` / `OrchestratorBuiltin` / `ProviderHosted` / `Internal`）。
+**回信（`Result<Vec<ToolDescriptorSummary>, SystemError>`）**：每项包含 `registration_id: u64`、`schema: ToolSchema`、`risk_level: ToolRiskLevel`、`exposure: ToolExposure`（`Core` / `Extension` / `ProviderHosted` / `InternalOnly`）、`main_session_only: bool` 与 `mode: ToolExecutionMode`（`ModeA` / `ModeB` / `FilesystemPlan` / `OrchestratorBuiltin` / `SessionWebSearch` / `ProviderHosted` / `Internal`）。
 
 #### `ToolRegister` / `ToolUnregister`（运行期动态挂接与卸载）
 
@@ -128,9 +128,9 @@ ToolUnregister (Command)
 
 #### `WebSearchBackends`（模型搜索后端更新）
 
-Tool 保留 `web_search` 名称并维护统一的定义：`Hosted` 模式下注册为 `ToolExposure::ProviderHosted` / `ToolExecutionMode::ProviderHosted`（受 `tool_allowlist` 统一控制，不经本地执行通道）；`Tool` 模式下，Model 提交可用路由后注册为 `Core` / `ModeB`；`Off` 或路由不可用时移除。
+Tool 保留 `web_search` 名称并维护统一的定义：`Hosted` 模式下注册为 `ToolExposure::ProviderHosted` / `ToolExecutionMode::ProviderHosted`（受 `tool_allowlist` 统一控制，不经本地执行通道）；显式指定 `model` 的 `Tool` 模式下，Model 提交可用路由后注册为 `Core` / `ModeB`；未指定 `model` 的 `Tool` 模式（默认）下，只要存在可用官方搜索路由即注册为 `Core` / `SessionWebSearch`，并在调用时严格路由到当前会话模型（仅当其符合条件）；`Off` 或路由不可用时移除。
 
-- 仅在添加或移除 `web_search` 时广播 `ToolRegistryChanged`，通知 Context 与 Policy 刷新工具列表。关闭工具或路由不可用时，Tool 移除工具，在途请求返回 `ToolNotFound`。
+- 在添加、移除或切换 `web_search` 执行模式（`ModeB` / `SessionWebSearch`）时广播 `ToolRegistryChanged`，通知 Context 与 Policy 刷新工具列表。关闭工具或路由不可用时，Tool 移除工具，在途请求返回 `ToolNotFound`。
 - 切换模型路由或 Mode B 目标时，Tool 保留原工具定义，取消旧后端的在途请求，返回 `ToolCancelled` 并说明后端已变更。
 - 仅修改默认超时时间时，新预算从下次调用起生效。
 

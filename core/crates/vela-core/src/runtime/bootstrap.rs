@@ -123,8 +123,17 @@ pub(crate) fn check_core_config(mut options: VelaOptions) -> Result<ConfigCheckR
     let web_search = match &state.web_search {
         vela_protocol::contracts::config::WebSearchConfig::Hosted => "hosted".to_owned(),
         vela_protocol::contracts::config::WebSearchConfig::Off => "off".to_owned(),
-        vela_protocol::contracts::config::WebSearchConfig::Tool { model, timeout_ms } => {
+        vela_protocol::contracts::config::WebSearchConfig::Tool {
+            model: Some(model),
+            timeout_ms,
+        } => {
             format!("tool ({model}, {timeout_ms}ms)")
+        }
+        vela_protocol::contracts::config::WebSearchConfig::Tool {
+            model: None,
+            timeout_ms,
+        } => {
+            format!("tool (session model, {timeout_ms}ms)")
         }
     };
     let mcp_servers = state

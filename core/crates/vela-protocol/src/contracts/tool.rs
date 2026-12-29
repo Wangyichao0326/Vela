@@ -87,6 +87,8 @@ pub enum ToolExecutionMode {
     FilesystemPlan,
     /// Built-in tool intercepted and handled directly by `Orchestrator` (`delegate_task`, `invoke_tool`, `activate_skill`, `discover_skills`).
     OrchestratorBuiltin,
+    /// Built-in `web_search` function routed to the calling session's model when eligible.
+    SessionWebSearch,
     /// Provider-hosted capability (`web_search` in Hosted mode) routed by `Model`.
     ProviderHosted,
     /// Internal kernel/policy-only capability (`read_skill_page`).
@@ -149,6 +151,8 @@ pub struct ToolExecute {
     pub tool_allowlist: ToolFilter,
     /// Optional per-call timeout override in milliseconds.
     pub timeout_override_ms: Option<u64>,
+    /// Active session model ID supplied by `Orchestrator` for session-scoped built-in tools.
+    pub caller_model_id: Option<String>,
     /// Cooperative cancellation token bound to the run.
     pub cancellation: CancellationToken,
 }

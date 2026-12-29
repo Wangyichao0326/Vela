@@ -120,6 +120,7 @@ fn register_execution(
             tool_name: name,
             args: JsonValue::Null,
             allowlist: scope.filter,
+            caller_model_id: None,
             cancellation: plan.cancellation().clone(),
             timeout_ms: state
                 .config

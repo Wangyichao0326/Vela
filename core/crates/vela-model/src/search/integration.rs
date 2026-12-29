@@ -47,7 +47,7 @@ fn providers() -> ProviderSnapshot {
     };
     ProviderSnapshot {
         web_search: WebSearchConfig::Tool {
-            model: "research:cloud".into(),
+            model: Some("research:cloud".into()),
             timeout_ms: 5_000,
         },
         revision: 1,
@@ -100,6 +100,7 @@ fn run_search(responses: Vec<Value>) -> Result<(ToolOutcome, Vec<Value>)> {
         },
         tool_allowlist: ToolFilter::All,
         timeout_override_ms: None,
+        caller_model_id: None,
         cancellation: CancellationToken::new(),
     };
     let reply = bus.send_command_wait(

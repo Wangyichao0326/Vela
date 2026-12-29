@@ -291,11 +291,11 @@ timeout_ms = 60000
 
 | 模式 | 主模型可用的搜索能力 |
 |---|---|
-| `hosted`（默认） | 保留主模型的原生托管搜索，独立于本地工具白名单 |
-| `tool` | 主模型通过 `web_search` 调用指定模型，关闭主请求的原生搜索。主模型需要支持函数调用，白名单需要允许 `web_search`（`hosted` 模式下同样受 `tool_allowlist` 中的 `web_search` 控制） |
+| `tool`（默认） | 主模型通过 `web_search` 发起隔离搜索子请求，并关闭主请求的原生搜索。未指定 `model` 时，仅在当前会话模型声明 `hosted_web_search = true` 且命中官方端点时使用该模型（不会跨供应商转发）。主模型需要支持函数调用，白名单需要允许 `web_search` |
+| `hosted` | 保留主模型的原生托管搜索（受 `tool_allowlist` 中的 `web_search` 控制） |
 | `off` | 禁用内置搜索函数和原生托管搜索，不影响其他网络工具 |
 
-`tool` 模式要求明确指定已配置且声明 `hosted_web_search = true` 的模型。路由未通过官方端点校验时不会注册工具，也不会自动切换供应商。`timeout_ms` 可省略，默认 60 秒，必须大于零且不超过 `extensions.max_tool_timeout_ms`。配置重载后，Model 更新可用后端，Tool 刷新工具列表。
+`tool` 模式下 `model` 可省略：省略时仅在当前会话模型符合条件时使用该模型；若显式指定，则要求是已配置且声明 `hosted_web_search = true` 的 `model:provider`。路由未通过官方端点校验时不会注册工具，也不会自动切换供应商。`timeout_ms` 可省略，默认 60 秒，必须大于零且不超过 `extensions.max_tool_timeout_ms`。配置重载后，Model 更新可用后端，Tool 刷新工具列表。
 
 每次工具调用会把查询词发给搜索模型，产生独立的模型请求和费用。默认策略下，`Interactive` 和 `WorkspaceAuto` 会请求确认，`FullAuto` 可自动执行。可用 `tool:web_search` 设置显式允许或拒绝规则。切回 `hosted` 或 `off` 时只需保留 `mode` 字段。
 

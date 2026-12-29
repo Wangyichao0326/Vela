@@ -56,6 +56,7 @@ pub(crate) struct DispatchMeta {
     pub(crate) tool_name: String,
     pub(crate) args: JsonValue,
     pub(crate) allowlist: ToolFilter,
+    pub(crate) caller_model_id: Option<String>,
     pub(crate) cancellation: CancellationToken,
     pub(crate) timeout_ms: u64,
 }
@@ -126,6 +127,7 @@ fn handle_execute(
         tool_name,
         args,
         allowlist: cmd.tool_allowlist,
+        caller_model_id: cmd.caller_model_id,
         cancellation: cmd.cancellation,
         timeout_ms,
     };
@@ -160,7 +162,22 @@ fn dispatch_backend(
         } => {
             // Supply the trusted route only after public argument validation and event emission.
             let mut meta = meta;
-            meta.args["model"] = model.into();
+            let Some(selected) = model
+                .or_else(|| meta.caller_model_id.take())
+                .filter(|m| !m.trim().is_empty())
+            else {
+                let err = ModelFacingError::tool_exec_failed(
+                    "web search requires a configured model or active session model",
+                    false,
+                );
+                reply.reply(Ok(ToolResult::from_error(
+                    meta.call_id,
+                    meta.tool_name,
+                    err,
+                )));
+                return;
+            };
+            meta.args["model"] = selected.into();
             mode_b::start(state, endpoints, meta, target_opcode, reply);
         }
         ToolBackend::ModeB { target_opcode, .. } => {

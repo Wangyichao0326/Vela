@@ -91,6 +91,7 @@ fn exec_simple(
             TraceContext::new(),
             ToolExecute {
                 expected_extension: None,
+                caller_model_id: None,
                 tool_call: ToolCall {
                     id: ToolCallId::new("c-modeb")?,
                     name: name.to_owned(),
@@ -159,7 +160,7 @@ fn update_search_backend(
     use vela_protocol::contracts::tool::WebSearchBackends;
 
     let config = route.map_or(WebSearchConfig::Off, |model| WebSearchConfig::Tool {
-        model: model.into(),
+        model: Some(model.into()),
         timeout_ms,
     });
     bus.send_command_wait(
@@ -334,6 +335,7 @@ fn approval_cannot_be_reused_by_replaced_plugin() -> Result<(), Box<dyn Error>> 
             TraceContext::new(),
             ToolExecute {
                 expected_extension: Some(Box::new(approved)),
+                caller_model_id: None,
                 tool_call: ToolCall {
                     id: ToolCallId::new("stale")?,
                     name: name.into(),
@@ -443,6 +445,7 @@ fn mode_b_inflight_unregister_settles_with_tool_not_found() -> Result<(), Box<dy
                 TraceContext::new(),
                 ToolExecute {
                     expected_extension: None,
+                    caller_model_id: None,
                     tool_call: ToolCall {
                         id: call_id,
                         name: "stall_tool".to_owned(),
@@ -527,6 +530,7 @@ fn mode_b_timeout_triggers_grace_expiry_when_plugin_unresponsive() -> Result<(),
             TraceContext::new(),
             ToolExecute {
                 expected_extension: None,
+                caller_model_id: None,
                 tool_call: ToolCall {
                     id: ToolCallId::new("c-hang")?,
                     name: "hang_tool".to_owned(),
@@ -632,6 +636,7 @@ fn call_coop(
                     TraceContext::new(),
                     ToolExecute {
                         expected_extension: None,
+                        caller_model_id: None,
                         tool_call: ToolCall {
                             id,
                             name: "coop_tool".to_owned(),

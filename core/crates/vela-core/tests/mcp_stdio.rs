@@ -141,6 +141,7 @@ fn invoke_with(
         .request(
             ToolExecute {
                 expected_extension: None,
+                caller_model_id: None,
                 tool_call: ToolCall {
                     id: ToolCallId::new("test-call")?,
                     name: name.to_owned(),

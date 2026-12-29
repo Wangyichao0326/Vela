@@ -38,22 +38,31 @@ pub struct ProviderConfig {
 }
 
 /// Global search selection. Only the tool path sends queries to a separate model.
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WebSearchConfig {
     /// Preserve the current provider's native search behavior.
-    #[default]
     Hosted,
     /// Disable both native search and the built-in function.
     Off,
-    /// Expose one local function backed by the selected route.
+    /// Expose one local function backed by the selected route, or by the calling session's model when omitted.
     Tool {
-        /// Fully qualified model:provider route.
-        model: String,
+        /// Fully qualified `model:provider` route. When `None`, uses the active session's model if eligible.
+        #[serde(default)]
+        model: Option<String>,
         /// Total budget including retries and native continuations.
         #[serde(default = "default_search_timeout_ms")]
         timeout_ms: u64,
     },
+}
+
+impl Default for WebSearchConfig {
+    fn default() -> Self {
+        Self::Tool {
+            model: None,
+            timeout_ms: default_search_timeout_ms(),
+        }
+    }
 }
 
 const fn default_search_timeout_ms() -> u64 {

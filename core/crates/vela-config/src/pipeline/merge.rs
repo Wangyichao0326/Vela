@@ -194,7 +194,7 @@ impl Default for MergedConfig {
         );
         Self {
             core: MergedCore::default(),
-            web_search: vela_protocol::contracts::config::WebSearchConfig::Hosted,
+            web_search: vela_protocol::contracts::config::WebSearchConfig::default(),
             models: super::models::ModelSettings::default(),
             providers: BTreeMap::new(),
             profiles,

@@ -56,6 +56,21 @@ fn send<C: Command>(bus: &BusHandle, cmd: C) -> Result<C::Reply> {
     )?)
 }
 
+fn web_search_call() -> Result<ToolExecute> {
+    Ok(ToolExecute {
+        expected_extension: None,
+        tool_call: ToolCall {
+            id: ToolCallId::new("web")?,
+            name: WEB_SEARCH.into(),
+            arguments: ToolArguments::Valid(json!({"query":"test"})),
+        },
+        tool_allowlist: ToolFilter::Allow(vec![]),
+        timeout_override_ms: None,
+        caller_model_id: None,
+        cancellation: CancellationToken::new(),
+    })
+}
+
 fn assert_visible(bus: &BusHandle, expected: Option<(ToolExposure, ToolExecutionMode)>) -> Result {
     let start = Instant::now();
     loop {
@@ -88,7 +103,21 @@ fn search_config_is_global_and_requires_a_capable_route() -> Result {
     fs::write(tmp.path().join("providers.toml"), PROVIDERS)?;
     let loader = loader(tmp.path());
     fs::write(&path, CONFIG)?;
-    assert_eq!(loader.load()?.web_search, WebSearchConfig::Hosted);
+    assert_eq!(
+        loader.load()?.web_search,
+        WebSearchConfig::Tool {
+            model: None,
+            timeout_ms: 60_000,
+        }
+    );
+    fs::write(&path, format!("{CONFIG}\n[web_search]\nmode = \"tool\""))?;
+    assert_eq!(
+        loader.load()?.web_search,
+        WebSearchConfig::Tool {
+            model: None,
+            timeout_ms: 60_000,
+        }
+    );
     for invalid in [
         SEARCH.replace("deepseek-flash:cloud", "main:local"),
         SEARCH.replace("deepseek-flash:cloud", "unknown:cloud"),
@@ -101,8 +130,8 @@ fn search_config_is_global_and_requires_a_capable_route() -> Result {
     assert!(matches!(
         loader.load()?.web_search,
         WebSearchConfig::Tool {
+            model: Some(_),
             timeout_ms: 60_000,
-            ..
         }
     ));
     fs::create_dir(tmp.path().join(".vela"))?;
@@ -130,17 +159,7 @@ fn tool_registration_tracks_search_config_and_endpoint_changes() -> Result {
     )?;
     let _model = spawn_model_module(&mut runtime, ModelModuleConfig::default(), providers)?;
     assert_visible(&bus, Some((ToolExposure::Core, ToolExecutionMode::ModeB)))?;
-    let mut call = ToolExecute {
-        expected_extension: None,
-        tool_call: ToolCall {
-            id: ToolCallId::new("web")?,
-            name: WEB_SEARCH.into(),
-            arguments: ToolArguments::Valid(json!({"query":"test"})),
-        },
-        tool_allowlist: ToolFilter::Allow(vec![]),
-        timeout_override_ms: None,
-        cancellation: CancellationToken::new(),
-    };
+    let mut call = web_search_call()?;
     assert!(matches!(
         send(&bus, call.clone())??.outcome,
         ToolOutcome::Error {
@@ -174,6 +193,11 @@ fn tool_registration_tracks_search_config_and_endpoint_changes() -> Result {
         (format!("{CONFIG}{SEARCH}"), PROVIDERS, direct),
         (
             CONFIG.to_owned(),
+            PROVIDERS,
+            Some((ToolExposure::Core, ToolExecutionMode::SessionWebSearch)),
+        ),
+        (
+            format!("{CONFIG}\n[web_search]\nmode = \"hosted\""),
             PROVIDERS,
             Some((
                 ToolExposure::ProviderHosted,
@@ -316,7 +340,7 @@ fn hosted_search_visibility_respects_tool_allowlist_and_allows_subagents() -> Re
         "preset = \"deepseek\"\nmodels = [\"deepseek-flash\"]",
         "preset = \"openai\"\nmodels = [{ id = \"gpt-4o\", protocol = \"responses\", capabilities = { hosted_web_search = true } }]",
     );
-    fs::write(&path, CONFIG)?;
+    fs::write(&path, format!("{CONFIG}\n[web_search]\nmode = \"hosted\""))?;
     fs::write(tmp.path().join("providers.toml"), hosted_cfg)?;
     let loader = loader(tmp.path());
     let state = loader.load()?;
@@ -369,6 +393,94 @@ fn hosted_search_visibility_respects_tool_allowlist_and_allows_subagents() -> Re
     )?;
     assert_eq!(subagent_input.tools, denied_input.tools);
     assert!(subagent_input.allow_hosted_web_search);
+
+    let report = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(2));
+    assert_eq!(report.timed_out, []);
+    Ok(())
+}
+
+#[test]
+fn default_tool_mode_exposes_search_only_for_capable_session_models() -> Result {
+    use vela_context::{ContextModuleConfig, spawn_context_module};
+    use vela_protocol::SessionId;
+    use vela_protocol::contracts::config::ConfigGetContextConfig;
+    use vela_protocol::contracts::context::ContextAssemble;
+    use vela_protocol::{ModelOptions, PolicyMode, ProfileId, ProfileSnapshot};
+
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("core.toml");
+    fs::write(&path, CONFIG)?;
+    fs::write(tmp.path().join("providers.toml"), PROVIDERS)?;
+    let loader = loader(tmp.path());
+    let state = loader.load()?;
+    assert_eq!(
+        state.web_search,
+        WebSearchConfig::Tool {
+            model: None,
+            timeout_ms: 60_000,
+        }
+    );
+    let providers = state.provider_snapshot();
+
+    let bus = BusHandle::new();
+    let mut runtime = BusRuntime::new(bus.clone());
+    let _config = spawn_config_module(&mut runtime, loader, state)?;
+    let _tool = spawn_tool_module(
+        &mut runtime,
+        ToolModuleConfig::new(tmp.path()).with_web_search_hosted(false),
+        vec![],
+    )?;
+    let _model = spawn_model_module(&mut runtime, ModelModuleConfig::default(), providers)?;
+
+    let root_sid = SessionId::new("root-default")?;
+    let sub_sid = SessionId::new("sub-default")?;
+    spawn_mock_session_and_skills(&mut runtime, root_sid.clone(), tmp.path().to_path_buf())?;
+    let initial_context = send(&bus, ConfigGetContextConfig)??;
+    let _context = spawn_context_module(
+        &mut runtime,
+        ContextModuleConfig::default(),
+        initial_context,
+    )?;
+
+    assert_visible(
+        &bus,
+        Some((ToolExposure::Core, ToolExecutionMode::SessionWebSearch)),
+    )?;
+
+    let assemble = |session_id: SessionId, model_id: &str| -> Result<_> {
+        let profile = ProfileSnapshot {
+            profile_id: ProfileId::new("default")?,
+            config_revision: 1,
+            system_prompt: String::new(),
+            model_id: model_id.to_owned(),
+            tool_allowlist: ToolFilter::All,
+            policy_mode: PolicyMode::Interactive,
+            max_steps: 8,
+            model_options: ModelOptions::default(),
+        };
+        Ok(send(
+            &bus,
+            ContextAssemble {
+                session_id,
+                profile,
+                expected_seq: 0,
+                committed_delta: None,
+                working_state: None,
+                last_usage: None,
+                last_usage_seq: None,
+                is_final_step: false,
+                cancellation: CancellationToken::new(),
+            },
+        )??)
+    };
+
+    let capable = assemble(root_sid, "deepseek-flash:cloud")?;
+    assert!(!capable.allow_hosted_web_search);
+    assert!(capable.tools.iter().any(|t| t.name == WEB_SEARCH));
+
+    let incapable = assemble(sub_sid, "main:local")?;
+    assert!(!incapable.allow_hosted_web_search);
+    assert!(!incapable.tools.iter().any(|t| t.name == WEB_SEARCH));
 
     let report = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(2));
     assert_eq!(report.timed_out, []);

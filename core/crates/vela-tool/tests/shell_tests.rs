@@ -150,6 +150,7 @@ fn shell_handles_timeout_and_cancellation() -> Result<(), Box<dyn Error>> {
             TraceContext::new().with_run_id(run_id),
             ToolExecute {
                 expected_extension: None,
+                caller_model_id: None,
                 tool_call: ToolCall {
                     id: ToolCallId::new("call-cancel")?,
                     name: "shell".to_owned(),

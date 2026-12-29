@@ -76,20 +76,22 @@ fn validate_search(
     max_timeout: u64,
 ) -> Result<(), ConfigReloadError> {
     if let WebSearchConfig::Tool { model, timeout_ms } = search {
-        let supported = model.rsplit_once(':').is_some_and(|(id, name)| {
-            providers.get(name).is_some_and(|p| {
-                p.models
-                    .iter()
-                    .any(|m| m.id == id && m.capabilities.hosted_web_search)
-            })
-        });
-        if !supported {
-            return Err(reload_err(
-                "web_search.model",
-                format!(
-                    "invalid model `{model}`; expected a configured `model:provider` with `capabilities.hosted_web_search = true`"
-                ),
-            ));
+        if let Some(model) = model {
+            let supported = model.rsplit_once(':').is_some_and(|(id, name)| {
+                providers.get(name).is_some_and(|p| {
+                    p.models
+                        .iter()
+                        .any(|m| m.id == id && m.capabilities.hosted_web_search)
+                })
+            });
+            if !supported {
+                return Err(reload_err(
+                    "web_search.model",
+                    format!(
+                        "invalid model `{model}`; expected a configured `model:provider` with `capabilities.hosted_web_search = true`"
+                    ),
+                ));
+            }
         }
         if *timeout_ms == 0 || *timeout_ms > max_timeout {
             return Err(reload_err(

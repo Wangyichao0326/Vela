@@ -19,6 +19,10 @@ use crate::domain::tool::ToolSchema;
 
 /// Explicit prefix identity. Unrelated configuration revisions and extension changes
 /// do not invalidate a session's prefix.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "persisted prefix identity: each flag is an independent cache-key input, and folding them into enums would change stored session state"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptKey {
     /// Bump only for incompatible changes to the built-in prompt contract.
@@ -44,6 +48,9 @@ pub struct PromptKey {
     pub hosted_search: bool,
     /// Configured search binding (hosted, local or absent).
     pub search_binding: Option<crate::ToolExposure>,
+    /// Whether `web_search` uses the active session model instead of a fixed global route.
+    #[serde(default)]
+    pub session_scoped_search: bool,
 }
 
 /// Frozen wire prefix shared by all steps in the same session and profile.

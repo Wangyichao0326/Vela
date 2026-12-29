@@ -99,7 +99,7 @@ ToolList (Command)
 └── filter: Option<ToolFilter>         // Optional allowlist/denylist filter; None returns all registered tools
 ```
 
-**Reply (`Result<Vec<ToolDescriptorSummary>, SystemError>`)**: Each entry contains `registration_id: u64`, `schema: ToolSchema`, `risk_level: ToolRiskLevel`, `exposure: ToolExposure` (`Core` / `Extension` / `ProviderHosted` / `InternalOnly`), `main_session_only: bool`, and `mode: ToolExecutionMode` (`ModeA` / `ModeB` / `FilesystemPlan` / `OrchestratorBuiltin` / `ProviderHosted` / `Internal`).
+**Reply (`Result<Vec<ToolDescriptorSummary>, SystemError>`)**: Each entry contains `registration_id: u64`, `schema: ToolSchema`, `risk_level: ToolRiskLevel`, `exposure: ToolExposure` (`Core` / `Extension` / `ProviderHosted` / `InternalOnly`), `main_session_only: bool`, and `mode: ToolExecutionMode` (`ModeA` / `ModeB` / `FilesystemPlan` / `OrchestratorBuiltin` / `SessionWebSearch` / `ProviderHosted` / `Internal`).
 
 #### `ToolRegister` / `ToolUnregister` (Dynamic Runtime Registration and Unregistration)
 
@@ -128,9 +128,9 @@ ToolUnregister (Command)
 
 #### `WebSearchBackends` (Model Search Backend Updates)
 
-`Tool` reserves the `web_search` name and maintains a unified definition: in `Hosted` mode, it is registered as `ToolExposure::ProviderHosted` / `ToolExecutionMode::ProviderHosted` (governed uniformly by `tool_allowlist`, bypassing local execution channels); in `Tool` mode, it is registered as `Core` / `ModeB` once `Model` submits an available route; when `Off` or routes are unavailable, it is removed.
+`Tool` reserves the `web_search` name and maintains a unified definition: in `Hosted` mode, it is registered as `ToolExposure::ProviderHosted` / `ToolExecutionMode::ProviderHosted` (governed uniformly by `tool_allowlist`, bypassing local execution channels); in `Tool` mode with an explicit `model`, it is registered as `Core` / `ModeB` once `Model` submits an available route; in `Tool` mode without `model` (default), it is registered as `Core` / `SessionWebSearch` whenever at least one official-endpoint search route exists, and routed strictly to the calling session's model when eligible; when `Off` or routes are unavailable, it is removed.
 
-- `ToolRegistryChanged` is broadcast only when adding or removing `web_search`, notifying `Context` and `Policy` to refresh the tool list. When disabled or routes become unavailable, `Tool` removes the tool and in-flight requests return `ToolNotFound`.
+- `ToolRegistryChanged` is broadcast when adding, removing, or changing the execution mode (`ModeB` vs `SessionWebSearch`) of `web_search`, notifying `Context` and `Policy` to refresh the tool list. When disabled or routes become unavailable, `Tool` removes the tool and in-flight requests return `ToolNotFound`.
 - When switching model routes or Mode B targets, `Tool` retains the tool definition, cancels in-flight requests to the old backend, and returns `ToolCancelled` noting that the backend changed.
 - When only modifying the default timeout, the new budget takes effect on the next call.
 

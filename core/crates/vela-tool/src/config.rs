@@ -101,7 +101,7 @@ impl ToolModuleConfig {
             worker_threads: DEFAULT_WORKER_THREADS,
             mode_b_cancel_grace_ms: DEFAULT_MODE_B_CANCEL_GRACE_MS,
             limits: ToolLimits::default(),
-            web_search_hosted: true,
+            web_search_hosted: false,
         }
     }
 

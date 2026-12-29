@@ -18,7 +18,7 @@ use common::{TempDir, exec_cmd, start_tool_harness};
 #[test]
 fn entry_validation_fast_fails_without_tool_started_events() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("entry")?;
-    let mut h = start_tool_harness(ToolModuleConfig::new(tmp.path()))?;
+    let mut h = start_tool_harness(ToolModuleConfig::new(tmp.path()).with_web_search_hosted(true))?;
 
     let listed = h.bus.send_command_wait(
         Envelope::new(TraceContext::new(), ToolList { filter: None }),
@@ -68,7 +68,7 @@ fn entry_validation_fast_fails_without_tool_started_events() -> Result<(), Box<d
 #[test]
 fn invalid_calls_do_not_start_work() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("invalid")?;
-    let mut h = start_tool_harness(ToolModuleConfig::new(tmp.path()))?;
+    let mut h = start_tool_harness(ToolModuleConfig::new(tmp.path()).with_web_search_hosted(true))?;
     // 1. Unknown tool
     let out1 = exec_cmd(
         &h.bus,
@@ -147,7 +147,7 @@ fn invalid_calls_do_not_start_work() -> Result<(), Box<dyn Error>> {
 #[test]
 fn invalid_arguments_report_the_constraint_without_echoing_input() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("private-args")?;
-    let mut h = start_tool_harness(ToolModuleConfig::new(tmp.path()))?;
+    let mut h = start_tool_harness(ToolModuleConfig::new(tmp.path()).with_web_search_hosted(true))?;
     for (args, constraint) in [
         (
             ToolArguments::Malformed {

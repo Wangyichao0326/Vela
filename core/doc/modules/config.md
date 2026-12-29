@@ -291,11 +291,11 @@ timeout_ms = 60000
 
 | Mode | Search Capability Available to Main Model |
 |---|---|
-| `hosted` (default) | Preserves the main model's native hosted search, independent of the local tool allowlist |
-| `tool` | Main model invokes the specified model via `web_search` and disables native search on the main request. Main model must support function calling and allowlist must permit `web_search` (`hosted` mode is likewise gated by `web_search` in `tool_allowlist`) |
+| `tool` (default) | Main model invokes `web_search` in an isolated search request and disables native search on the main request. When `model` is omitted, it uses the active session's model only if that model declares `hosted_web_search = true` on an official endpoint (never forwards to another provider). Main model must support function calling and allowlist must permit `web_search` |
+| `hosted` | Preserves the main model's native hosted search (gated by `web_search` in `tool_allowlist`) |
 | `off` | Disables both the built-in search function and native hosted search without affecting other network tools |
 
-`tool` mode requires explicitly specifying a configured model that declares `hosted_web_search = true`. If the route fails official endpoint validation, the tool is not registered and Vela does not fall back to another provider. `timeout_ms` is optional (default 60 s), must be > 0, and cannot exceed `extensions.max_tool_timeout_ms`. After config reload, `Model` updates available backends and `Tool` refreshes the tool list.
+In `tool` mode, `model` is optional: omit it to follow the active session's model when eligible, or explicitly specify a configured `model:provider` that declares `hosted_web_search = true`. If an explicit route fails official endpoint validation, the tool is not registered and Vela does not fall back to another provider. `timeout_ms` is optional (default 60 s), must be > 0, and cannot exceed `extensions.max_tool_timeout_ms`. After config reload, `Model` updates available backends and `Tool` refreshes the tool list.
 
 Each tool invocation sends the query to the search model, incurring a separate model request and cost. Under default policy, `Interactive` and `WorkspaceAuto` prompt for confirmation, while `FullAuto` executes automatically. Explicit allow or deny rules can be set via `tool:web_search`. When switching back to `hosted` or `off`, only the `mode` field needs to be kept.
 

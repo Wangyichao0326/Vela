@@ -28,16 +28,19 @@ pub(super) fn register(
         DeliveryLane::Normal,
     )?;
     table.on_command::<WebSearchBackends>(op_search, |ctx, env, reply| {
-        let result = ctx.state.registry.set_search_backends(env.payload);
+        let result = ctx.state.registry.set_search_backends(&env.payload);
         reply.reply(result.map(|change| match change {
             SearchBindingChange::Unchanged => {}
             SearchBindingChange::Added => notify_change(&mut ctx.state, &ctx.bus, &[]),
             SearchBindingChange::Removed => {
                 notify_change(&mut ctx.state, &ctx.bus, &[WEB_SEARCH.into()]);
             }
-            SearchBindingChange::Rebound => {
+            SearchBindingChange::Rebound { mode_changed } => {
                 for (rid, did) in ctx.state.mode_b.settle_rebound(&ctx.bus, WEB_SEARCH) {
                     ctx.state.remove_run_token(rid.as_ref(), did);
+                }
+                if mode_changed {
+                    notify_change(&mut ctx.state, &ctx.bus, &[]);
                 }
             }
         }));

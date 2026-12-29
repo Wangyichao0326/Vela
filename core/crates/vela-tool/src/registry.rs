@@ -121,11 +121,11 @@ pub struct ModeAToolRegistration {
     pub handler: Arc<dyn ModeAToolHandler>,
 }
 
-/// Only additions and removals change the public tool list.
+/// Only additions, removals, and mode changes alter the public tool list.
 pub(crate) enum SearchBindingChange {
     Unchanged,
     Added,
-    Rebound,
+    Rebound { mode_changed: bool },
     Removed,
 }
 
@@ -134,7 +134,7 @@ pub(crate) enum SearchBindingChange {
 pub(crate) enum ToolBackend {
     ModeA(Arc<dyn ModeAToolHandler>),
     WebSearch {
-        model: String,
+        model: Option<String>,
         target_opcode: Opcode,
     },
     ModeB {
@@ -275,7 +275,7 @@ impl ToolRegistry {
         for entry in self.tools.values() {
             match entry.summary.mode {
                 ToolExecutionMode::ModeA => mode_a += 1,
-                ToolExecutionMode::ModeB => mode_b += 1,
+                ToolExecutionMode::ModeB | ToolExecutionMode::SessionWebSearch => mode_b += 1,
                 ToolExecutionMode::FilesystemPlan
                 | ToolExecutionMode::OrchestratorBuiltin
                 | ToolExecutionMode::ProviderHosted
@@ -370,7 +370,7 @@ impl ToolRegistry {
     /// Only Tool owns the public schema. Backend updates atomically replace its binding.
     pub(crate) fn set_search_backends(
         &mut self,
-        update: vela_protocol::contracts::tool::WebSearchBackends,
+        update: &vela_protocol::contracts::tool::WebSearchBackends,
     ) -> Result<SearchBindingChange, ToolRegisterError> {
         use vela_protocol::contracts::config::WebSearchConfig;
         use vela_protocol::contracts::tool::WEB_SEARCH;
@@ -393,17 +393,7 @@ impl ToolRegistry {
             });
         }
 
-        let selected = match update.config {
-            WebSearchConfig::Tool { model, timeout_ms } if update.models.contains(&model) => {
-                Some((model, timeout_ms))
-            }
-            WebSearchConfig::Tool { model, .. } => {
-                tracing::warn!(%model, "configured search backend is unavailable");
-                None
-            }
-            WebSearchConfig::Off | WebSearchConfig::Hosted => None,
-        };
-        let Some((model, timeout_ms)) = selected else {
+        let Some((model, timeout_ms)) = select_search_backend(update) else {
             return Ok(if self.tools.remove(WEB_SEARCH).is_some() {
                 SearchBindingChange::Removed
             } else {
@@ -411,6 +401,11 @@ impl ToolRegistry {
             });
         };
 
+        let mode = if model.is_some() {
+            ToolExecutionMode::ModeB
+        } else {
+            ToolExecutionMode::SessionWebSearch
+        };
         let timeout = self.clamp_timeout(Some(timeout_ms));
         if let Some(entry) = self.tools.get_mut(WEB_SEARCH)
             && let ToolBackend::WebSearch {
@@ -420,12 +415,14 @@ impl ToolRegistry {
         {
             // A new default only affects future invocations, never an active deadline.
             entry.default_timeout_ms = timeout;
-            if *current == model && *target_opcode == update.target_opcode {
+            let mode_changed = entry.summary.mode != mode;
+            if *current == model && *target_opcode == update.target_opcode && !mode_changed {
                 return Ok(SearchBindingChange::Unchanged);
             }
             *current = model;
             *target_opcode = update.target_opcode;
-            return Ok(SearchBindingChange::Rebound);
+            entry.summary.mode = mode;
+            return Ok(SearchBindingChange::Rebound { mode_changed });
         }
 
         let schema = crate::builtin::web_search::schema();
@@ -438,7 +435,7 @@ impl ToolRegistry {
                     schema,
                     risk_level: ToolRiskLevel::ReadOnly,
                     exposure: ToolExposure::Core,
-                    mode: ToolExecutionMode::ModeB,
+                    mode,
                     main_session_only: false,
                 },
                 validator: Arc::new(validator),
@@ -689,6 +686,33 @@ fn compile_schema(name: &str, schema: &ToolSchema) -> Result<Validator, ToolRegi
             reason: err.to_string(),
         }
     })
+}
+
+/// Resolves the configured search backend to a concrete model route. `None` means no
+/// search tool is registered for the current configuration.
+fn select_search_backend(
+    update: &vela_protocol::contracts::tool::WebSearchBackends,
+) -> Option<(Option<String>, u64)> {
+    use vela_protocol::contracts::config::WebSearchConfig;
+    match &update.config {
+        WebSearchConfig::Tool {
+            model: Some(model),
+            timeout_ms,
+        } if update.models.contains(model) => Some((Some(model.clone()), *timeout_ms)),
+        WebSearchConfig::Tool {
+            model: Some(model), ..
+        } => {
+            tracing::warn!(%model, "configured search backend is unavailable");
+            None
+        }
+        WebSearchConfig::Tool {
+            model: None,
+            timeout_ms,
+        } if !update.models.is_empty() => Some((None, *timeout_ms)),
+        WebSearchConfig::Tool { model: None, .. }
+        | WebSearchConfig::Off
+        | WebSearchConfig::Hosted => None,
+    }
 }
 
 #[cfg(test)]

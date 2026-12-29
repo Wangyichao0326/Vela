@@ -122,7 +122,7 @@ log_level = \"info\"
 # refresh_interval_hours = 24
 
 # [web_search]
-# mode = \"hosted\" # hosted | off | tool
+# mode = \"tool\" # tool | hosted | off
 ";
 
 /// Stateless 4-layer configuration loader and validator.

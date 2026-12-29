@@ -109,10 +109,29 @@ pub(crate) fn publish_backends(
     }
 }
 
+fn eligible_route(snapshot: &ProviderRegistrySnapshot, model_id: &str) -> Option<String> {
+    let route = crate::router::resolve_route(&snapshot.providers, model_id).ok()?;
+    let provider = snapshot.providers.get(&route.provider_name)?;
+    (route.capabilities.hosted_web_search
+        && crate::adapter::official_endpoint(
+            provider.protocols.dialect,
+            route.protocol,
+            &provider.base_url,
+        ))
+    .then(|| format!("{}:{}", route.wire_model_id, route.provider_name))
+}
+
 /// Config changes may reach Model before Context refreshes its cached tool list.
-pub(crate) fn select_mode(request: &mut ModelGenerate, config: &WebSearchConfig) {
-    request.allow_hosted_web_search &= matches!(config, WebSearchConfig::Hosted);
-    if !matches!(config, WebSearchConfig::Tool { .. }) {
+pub(crate) fn select_mode(request: &mut ModelGenerate, snapshot: &ProviderRegistrySnapshot) {
+    request.allow_hosted_web_search &= matches!(snapshot.web_search, WebSearchConfig::Hosted);
+    let keep_tool = match &snapshot.web_search {
+        WebSearchConfig::Tool { model: Some(_), .. } => true,
+        WebSearchConfig::Tool { model: None, .. } => {
+            eligible_route(snapshot, &request.model_id).is_some()
+        }
+        WebSearchConfig::Hosted | WebSearchConfig::Off => false,
+    };
+    if !keep_tool {
         request.tools.retain(|schema| schema.name != WEB_SEARCH);
     }
 }
@@ -131,15 +150,27 @@ fn build_request(
             "invalid web search query",
         ));
     }
-    if !matches!(&snapshot.web_search, WebSearchConfig::Tool { model, .. } if *model == args.model)
-    {
-        return Err(ModelFacingError::tool_exec_failed(
-            "search backend is no longer active",
-            false,
-        ));
-    }
+    let model_id = match &snapshot.web_search {
+        WebSearchConfig::Tool {
+            model: Some(configured),
+            ..
+        } if *configured == args.model => args.model,
+        WebSearchConfig::Tool { model: None, .. } => eligible_route(snapshot, &args.model)
+            .ok_or_else(|| {
+                ModelFacingError::tool_exec_failed(
+                    "search backend is not eligible for the active model",
+                    false,
+                )
+            })?,
+        _ => {
+            return Err(ModelFacingError::tool_exec_failed(
+                "search backend is no longer active",
+                false,
+            ));
+        }
+    };
     Ok(ModelGenerate {
-        model_id: args.model,
+        model_id,
         expected_config_revision: snapshot.revision,
         system_prompt: Some(INSTRUCTIONS.into()),
         messages: vec![ConversationMessage::user_text(args.query)],
@@ -291,8 +322,41 @@ mod tests {
 
     fn config() -> WebSearchConfig {
         WebSearchConfig::Tool {
-            model: "research:cloud".into(),
+            model: Some("research:cloud".into()),
             timeout_ms: 10_000,
+        }
+    }
+
+    /// Provider registry whose single `cloud` route serves the `research` model.
+    fn registry_snapshot(web_search: WebSearchConfig) -> ProviderRegistrySnapshot {
+        ProviderRegistrySnapshot {
+            web_search,
+            revision: 5,
+            providers: std::collections::HashMap::from([(
+                "cloud".into(),
+                vela_protocol::contracts::config::ProviderConfig {
+                    protocols: vela_protocol::contracts::config::ProviderProtocols::single(
+                        ModelProtocol::Messages,
+                    ),
+                    base_url: "https://api.anthropic.com".into(),
+                    api_key: None,
+                    oauth: None,
+                    models: vec![vela_protocol::contracts::config::ModelSpec {
+                        id: "research".into(),
+                        protocol: ModelProtocol::Messages,
+                        display_name: None,
+                        capabilities: ModelCapabilities {
+                            hosted_web_search: true,
+                            ..ModelCapabilities::default()
+                        },
+                    }],
+                    timeout_secs: 5,
+                    max_retries: 0,
+                    max_concurrent_requests: None,
+                    max_queued_requests: None,
+                },
+            )]),
+            pools: std::collections::HashMap::new(),
         }
     }
 
@@ -347,7 +411,16 @@ mod tests {
             encode(&req)?["tools"],
             json!([{"type":"web_search_20250305", "name":"web_search"}])
         );
-        for mode in [WebSearchConfig::Hosted, config(), WebSearchConfig::Off] {
+        for mode in [
+            WebSearchConfig::Hosted,
+            config(),
+            WebSearchConfig::Tool {
+                model: None,
+                timeout_ms: 10_000,
+            },
+            WebSearchConfig::Off,
+        ] {
+            let mut snapshot = registry_snapshot(mode.clone());
             let mut main = req.clone();
             main.visibility = ModelVisibility::UserFacing;
             main.tools.push(ToolSchema {
@@ -355,14 +428,30 @@ mod tests {
                 description: "local".into(),
                 parameters_schema: JsonSchema::new(json!({"type":"object"})),
             });
-            select_mode(&mut main, &mode);
+            select_mode(&mut main, &snapshot);
             let tools = &encode(&main)?["tools"];
             match mode {
                 WebSearchConfig::Off => assert!(tools.is_null()),
                 WebSearchConfig::Hosted => assert_eq!(tools, &encode(&req)?["tools"]),
-                WebSearchConfig::Tool { .. } => {
+                WebSearchConfig::Tool { model: Some(_), .. } => {
                     assert_eq!(tools.as_array().map(Vec::len), Some(1));
                     assert_eq!(tools[0]["description"], "local");
+                }
+                WebSearchConfig::Tool { model: None, .. } => {
+                    assert_eq!(tools.as_array().map(Vec::len), Some(1));
+                    assert_eq!(tools[0]["description"], "local");
+                    let mut proxy_main = req.clone();
+                    proxy_main.visibility = ModelVisibility::UserFacing;
+                    proxy_main.tools.push(ToolSchema {
+                        name: WEB_SEARCH.into(),
+                        description: "local".into(),
+                        parameters_schema: JsonSchema::new(json!({"type":"object"})),
+                    });
+                    if let Some(cloud) = snapshot.providers.get_mut("cloud") {
+                        cloud.base_url = "https://proxy.example.com".into();
+                    }
+                    select_mode(&mut proxy_main, &snapshot);
+                    assert!(encode(&proxy_main)?["tools"].is_null());
                 }
             }
         }

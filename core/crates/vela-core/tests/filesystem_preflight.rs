@@ -202,6 +202,7 @@ fn orchestrates_only_internal_preflight_and_denies_before_prompting() -> TestRes
             trace.clone(),
             ToolExecute {
                 expected_extension: None,
+                caller_model_id: None,
                 tool_call: valid.clone(),
                 tool_allowlist: ToolFilter::All,
                 timeout_override_ms: None,

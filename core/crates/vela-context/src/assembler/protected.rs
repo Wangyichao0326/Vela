@@ -7,7 +7,7 @@ use vela_protocol::contracts::context::{
 };
 use vela_protocol::contracts::session::HistoryItem;
 use vela_protocol::contracts::tool::{
-    DiscoveryPage, INVOKE_TOOL, ToolDescriptorSummary, WEB_SEARCH,
+    DiscoveryPage, INVOKE_TOOL, ToolDescriptorSummary, ToolExecutionMode, WEB_SEARCH,
 };
 use vela_protocol::{
     ConversationMessage, ModelCapabilities, RetentionPolicy, ToolOutcome, ToolSchema,
@@ -48,6 +48,12 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
             .iter()
             .find(|t| t.schema.name == WEB_SEARCH)
             .map(|t| t.exposure),
+        session_scoped_search: input
+            .metadata
+            .tools
+            .iter()
+            .find(|t| t.schema.name == WEB_SEARCH)
+            .is_some_and(|t| t.mode == ToolExecutionMode::SessionWebSearch),
     };
     if let Some(existing) = &input.session.prompt
         && existing.prefix.key == key

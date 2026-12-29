@@ -235,7 +235,7 @@ impl Default for ConfigState {
         Self {
             revision: 1,
             core: CoreConfig::default(),
-            web_search: vela_protocol::contracts::config::WebSearchConfig::Hosted,
+            web_search: vela_protocol::contracts::config::WebSearchConfig::default(),
             providers: HashMap::new(),
             profiles,
             policy: PolicyStaticConfig {

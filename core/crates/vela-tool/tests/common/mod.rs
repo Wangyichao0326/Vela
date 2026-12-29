@@ -111,6 +111,7 @@ pub fn exec_cmd(
             TraceContext::new(),
             ToolExecute {
                 expected_extension: None,
+                caller_model_id: None,
                 tool_call: ToolCall {
                     id: ToolCallId::new("call-1")?,
                     name: name.to_owned(),
