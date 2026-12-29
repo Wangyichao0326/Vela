@@ -1,5 +1,6 @@
 //! Bus command, reply, and control handler registration for `Config`.
 
+mod auth;
 mod control;
 mod models;
 mod query;
@@ -16,6 +17,7 @@ pub(crate) fn register_handlers(
     mailbox: &MailboxSender,
     table: &mut DispatchTable<ModuleContext<ConfigServiceState>>,
 ) -> Result<(), BusError> {
+    auth::register(bus, module_id, mailbox, table)?;
     models::register(bus, module_id, mailbox, table)?;
     query::register(bus, module_id, mailbox, table)?;
     reload::register(bus, module_id, mailbox, table)?;

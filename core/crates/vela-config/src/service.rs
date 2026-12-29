@@ -12,6 +12,8 @@ use vela_protocol::contracts::config::{
 use vela_protocol::contracts::control::ShutdownPhase;
 use vela_protocol::{BusError, PolicyMode};
 
+use crate::auth::AuthStore;
+use crate::files::CompanionPaths;
 use crate::handle::ConfigHandle;
 use crate::handlers::register_handlers;
 use crate::loader::ConfigLoader;
@@ -50,6 +52,7 @@ pub(crate) struct ConfigServiceState {
     pub(crate) queued_policy_modes: VecDeque<(PolicyMode, PolicyModeWaiter)>,
     pub(crate) shutting_down: bool,
     pub(crate) worker: ConfigWorker,
+    pub(crate) auth_store: Option<AuthStore>,
     pub(crate) presets: Arc<ModelPresets>,
     pub(crate) sync_status: PresetSyncStatus,
     pub(crate) preset_changes: tokio::sync::watch::Sender<()>,
@@ -97,8 +100,17 @@ pub(crate) fn mount(
     let metrics_ref = Arc::clone(&metrics);
     let spec = ModuleSpec::new(module_id.clone(), ShutdownPhase::Passive);
 
+    let auth_store = loader
+        .resolve_global_config_path()
+        .map(|(core_path, _)| AuthStore::new(CompanionPaths::for_config(&core_path).auth));
     let mailbox = runtime.spawn_module(spec, move |bus, mailbox, table| {
-        let worker = ConfigWorker::spawn(bus.clone(), mailbox.clone(), loader, inputs, url);
+        let worker = ConfigWorker::spawn(
+            (bus.clone(), mailbox.clone()),
+            loader,
+            inputs,
+            url,
+            auth_store.clone(),
+        );
         let mut state = ConfigServiceState {
             model_revision: initial_state.revision,
             snapshot: Arc::new(initial_state),
@@ -107,6 +119,7 @@ pub(crate) fn mount(
             queued_policy_modes: VecDeque::new(),
             shutting_down: false,
             worker,
+            auth_store,
             presets: Arc::default(),
             sync_status: PresetSyncStatus::default(),
             preset_changes: updates,

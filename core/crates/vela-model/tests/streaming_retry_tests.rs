@@ -297,6 +297,7 @@ fn provider_snapshot(
             protocols: ProviderProtocols::single(ModelProtocol::ChatCompletions),
             base_url: base_url.to_owned(),
             api_key: Some(SecretString::new("sk-test")),
+            oauth: None,
             models: vec![ModelSpec {
                 id: "gpt-4o".to_owned(),
                 protocol: ModelProtocol::ChatCompletions,
@@ -693,6 +694,7 @@ fn bad_auth_provider(base_url: String) -> ProviderConfig {
         protocols: ProviderProtocols::single(ModelProtocol::ChatCompletions),
         base_url,
         api_key: Some(SecretString::new("sk-bad")),
+        oauth: None,
         models: vec![ModelSpec {
             id: "gpt-4o-bad".to_owned(),
             protocol: ModelProtocol::ChatCompletions,
@@ -925,6 +927,7 @@ fn openai_responses_streaming_without_done_and_tool_call() -> Result<(), Box<dyn
             protocols: ProviderProtocols::single(ModelProtocol::Responses),
             base_url: server.base_url.clone(),
             api_key: Some(SecretString::new("sk-resp")),
+            oauth: None,
             models: vec![ModelSpec {
                 id: "o4-mini".to_owned(),
                 protocol: ModelProtocol::Responses,

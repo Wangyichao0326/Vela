@@ -7,7 +7,7 @@ use ratatui::text::Span;
 use unicode_width::UnicodeWidthStr;
 
 use crate::i18n;
-use crate::state::store::model_menu::{ProviderRows, manage_rows};
+use crate::state::store::model_menu::{ProviderRows, Row, manage_rows, preset_rows_grouped};
 use crate::state::store::{ConfigSlice, PickerState};
 use crate::ui::theme::ThemePalette;
 
@@ -233,6 +233,127 @@ impl<'a> ProviderPanel<'a> {
             paint_picker_row(buf, row, (&title, "", ""), focused, palette);
             paint_summary(buf, list_content_area(row), title.width(), &detail, palette);
         }
+    }
+}
+
+enum PresetLine {
+    Heading(&'static str),
+    Gap,
+    Action(usize),
+}
+
+pub(super) struct PresetPanel<'a> {
+    config: &'a ConfigSlice,
+    picker: &'a PickerState,
+    rows: Vec<Row>,
+    lines: Vec<PresetLine>,
+}
+
+impl<'a> PresetPanel<'a> {
+    pub(super) fn new(config: &'a ConfigSlice, picker: &'a PickerState) -> Self {
+        let (rows, oauth_count) = preset_rows_grouped(config, &picker.query);
+        let mut lines = Vec::new();
+        if oauth_count > 0 {
+            lines.push(PresetLine::Heading("model-presets-oauth-section"));
+            lines.extend((0..oauth_count).map(PresetLine::Action));
+            if oauth_count < rows.len() {
+                lines.push(PresetLine::Gap);
+                lines.push(PresetLine::Heading("model-presets-api-section"));
+                lines.extend((oauth_count..rows.len()).map(PresetLine::Action));
+            }
+        } else {
+            lines.extend((0..rows.len()).map(PresetLine::Action));
+        }
+        Self {
+            config,
+            picker,
+            rows,
+            lines,
+        }
+    }
+
+    pub(super) fn height(&self) -> u16 {
+        // Title, search, and keyboard help sit outside the scrollable body.
+        u16::try_from(self.lines.len() + 3).unwrap_or(u16::MAX)
+    }
+
+    pub(super) fn render(&self, buf: &mut Buffer, area: Rect, palette: &ThemePalette) -> Position {
+        let lang = self.config.language();
+        let inner = list_content_area(area);
+        let title = i18n::text(lang, "model-provider-title");
+        paint_model_text(
+            buf,
+            inner,
+            inner.y,
+            &title,
+            palette.text_primary().add_modifier(Modifier::BOLD),
+        );
+        let placeholder = i18n::text(lang, "model-search-providers");
+        let cursor = paint_list_search(buf, inner, &self.picker.query, &placeholder, palette);
+
+        let selected = self.picker.selected.min(self.rows.len().saturating_sub(1));
+        let focused = self
+            .lines
+            .iter()
+            .position(|line| matches!(line, PresetLine::Action(i) if *i == selected))
+            .unwrap_or_default();
+        let visible = usize::from(area.height.saturating_sub(2 + u16::from(area.height >= 4)));
+        if self.rows.len() > visible && !self.rows.is_empty() {
+            let position = format!("{} / {}", selected + 1, self.rows.len());
+            paint_summary(buf, inner, title.width(), &position, palette);
+        }
+        let start = (focused + 1).saturating_sub(visible);
+        // Keep the section heading directly above the first visible item when scrolling up.
+        let start = if visible >= 2
+            && start > 0
+            && focused.saturating_sub(start) + 1 < visible
+            && matches!(self.lines.get(start - 1), Some(PresetLine::Heading(_)))
+        {
+            start - 1
+        } else {
+            start
+        };
+        for (offset, line) in self.lines.iter().skip(start).take(visible).enumerate() {
+            let y = area.y + 2 + u16::try_from(offset).unwrap_or(0);
+            let row = Rect::new(area.x, y, area.width, 1);
+            match line {
+                PresetLine::Gap => {}
+                PresetLine::Heading(key) => {
+                    paint_model_text(
+                        buf,
+                        list_content_area(row),
+                        row.y,
+                        &i18n::text(lang, key),
+                        palette.text_secondary().add_modifier(Modifier::BOLD),
+                    );
+                }
+                PresetLine::Action(i) => {
+                    let item = &self.rows[*i];
+                    let is_focused = start + offset == focused;
+                    let mut text = item.title.display(lang).into_owned();
+                    if let Some(detail) = &item.detail {
+                        text.push_str("  ·  ");
+                        text.push_str(&detail.display(lang));
+                    }
+                    let style = if item.action.is_some() {
+                        super::list_label(is_focused, palette)
+                    } else {
+                        palette.text_muted()
+                    };
+                    paint_list_row(buf, row, Span::styled(text, style), is_focused, palette);
+                }
+            }
+        }
+        if area.height >= 4 {
+            paint_model_text(
+                buf,
+                inner,
+                inner.bottom() - 1,
+                &i18n::text(lang, "picker-help"),
+                palette.text_muted(),
+            );
+        }
+        cursor
     }
 }
 

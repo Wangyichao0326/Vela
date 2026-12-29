@@ -1,5 +1,6 @@
 //! Single HTTP/SSE attempt execution, response error classification, and delta sink.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::header::HeaderMap;
@@ -7,7 +8,9 @@ use reqwest::{Response, StatusCode};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use vela_bus::BusHandle;
-use vela_protocol::contracts::config::ModelProtocol;
+use vela_protocol::contracts::config::{
+    AuthResolveToken, ModelProtocol, OAuthBinding, oauth_request_url_allowed,
+};
 use vela_protocol::contracts::model::{
     ModelGenerateReply, ModelTextDelta, ModelThinkingDelta, ModelToolCallDelta, ModelWebSearch,
 };
@@ -19,21 +22,40 @@ use crate::adapter::{
 };
 use crate::metrics::{ModelMetrics, ProviderErrorKind};
 
+use super::CachedBearerToken;
 use super::executor::{AttemptOutcome, AttemptTiming, RetryContext, elapsed_ms};
 use super::sse::{NextSseFrame, into_sse_stream, next_sse_frame};
 
-pub(super) async fn execute_single_attempt(ctx: &RetryContext<'_>, attempt: u32) -> AttemptOutcome {
+pub(super) async fn execute_single_attempt(
+    ctx: &RetryContext<'_>,
+    attempt: u32,
+    force_refresh_fp: Option<&str>,
+    allow_auth_retry: bool,
+) -> AttemptOutcome {
     let io_timeout = Duration::from_secs(ctx.pool.config.timeout_secs.max(1));
+    if let Some(outcome) = oauth_destination_error(ctx) {
+        return outcome;
+    }
+    let oauth_token = match resolve_oauth_header(ctx, force_refresh_fp).await {
+        Ok(tok) => tok,
+        Err(outcome) => return outcome,
+    };
     let url = &ctx.encoded.url;
     // Redirect only after route validation and native request encoding.
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     let url = ctx
         .module_config
         .mock_provider
         .map_or_else(|| url.clone(), |addr| format!("http://{addr}"));
     let mut builder = ctx.pool.client.post(url);
     for (name, value) in &ctx.encoded.headers {
+        if oauth_token.is_some() && name.eq_ignore_ascii_case("authorization") {
+            continue;
+        }
         builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(ref cached) = oauth_token {
+        builder = builder.header("Authorization", format!("Bearer {}", cached.token.expose()));
     }
     builder = builder.json(&ctx.encoded.body);
 
@@ -61,6 +83,14 @@ pub(super) async fn execute_single_attempt(ctx: &RetryContext<'_>, attempt: u32)
     };
 
     let status = response.status();
+    if status == StatusCode::UNAUTHORIZED
+        && allow_auth_retry
+        && let Some(cached) = oauth_token
+    {
+        return AttemptOutcome::Unauthorized {
+            rejected_fingerprint: cached.fingerprint.clone(),
+        };
+    }
     if !status.is_success() {
         return classify_http_error(status, response, ctx.cancel, io_timeout).await;
     }
@@ -82,6 +112,17 @@ pub(super) async fn execute_single_attempt(ctx: &RetryContext<'_>, attempt: u32)
     } else {
         consume_non_streaming_response(ctx, response, attempt, io_timeout, &mut sink).await
     }
+}
+
+fn oauth_destination_error(ctx: &RetryContext<'_>) -> Option<AttemptOutcome> {
+    let binding = ctx.pool.config.oauth.as_ref()?;
+    if oauth_request_url_allowed(binding.scheme, &ctx.encoded.url) {
+        return None;
+    }
+    Some(AttemptOutcome::Fatal {
+        kind: ProviderErrorKind::Rejected,
+        message: "OAuth credentials cannot be sent to an unapproved provider URL".to_owned(),
+    })
 }
 
 async fn consume_streaming_response(
@@ -212,6 +253,59 @@ fn finalize_stream_outcome(
             kind: ProviderErrorKind::Rejected,
             message: err.to_string(),
         },
+    }
+}
+
+async fn resolve_oauth_header(
+    ctx: &RetryContext<'_>,
+    force_refresh_fp: Option<&str>,
+) -> Result<Option<Arc<CachedBearerToken>>, AttemptOutcome> {
+    let Some(binding) = ctx.pool.config.oauth.clone() else {
+        return Ok(None);
+    };
+    // Always resolve through the auth store so logout and re-login in this process
+    // or another CLI process take effect on the very next request.
+    let token = fetch_oauth_token(ctx.bus, &binding, force_refresh_fp, ctx.cancel).await?;
+    let cached = Arc::new(CachedBearerToken::from_secret(token.token));
+    Ok(Some(cached))
+}
+
+async fn fetch_oauth_token(
+    bus: &BusHandle,
+    binding: &OAuthBinding,
+    force_refresh_fp: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<vela_protocol::contracts::config::ResolvedBearerToken, AttemptOutcome> {
+    let bus = bus.clone();
+    let req = AuthResolveToken {
+        scheme: binding.scheme,
+        account: binding.account.clone(),
+        force_refresh: force_refresh_fp.is_some(),
+        rejected_fingerprint: force_refresh_fp.map(str::to_owned),
+    };
+    let fut = tokio::task::spawn_blocking(move || {
+        bus.send_command_wait(
+            Envelope::new(TraceContext::new(), req),
+            Duration::from_secs(30),
+        )
+    });
+    tokio::select! {
+        () = cancel.cancelled() => Err(AttemptOutcome::Cancelled),
+        res = fut => match res {
+            Ok(Ok(Ok(token))) => Ok(token),
+            Ok(Ok(Err(err))) => Err(AttemptOutcome::Fatal {
+                kind: ProviderErrorKind::Config,
+                message: err.to_string(),
+            }),
+            Ok(Err(bus_err)) => Err(AttemptOutcome::Fatal {
+                kind: ProviderErrorKind::Config,
+                message: format!("OAuth token lookup failed: {bus_err}"),
+            }),
+            Err(join_err) => Err(AttemptOutcome::Fatal {
+                kind: ProviderErrorKind::Config,
+                message: format!("OAuth token lookup task aborted: {join_err}"),
+            }),
+        }
     }
 }
 

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde::de::{self, MapAccess, Visitor};
-use vela_protocol::contracts::config::{ModelProtocol, ModelRule, ProtocolDialect};
+use vela_protocol::contracts::config::{ModelProtocol, ModelRule, OAuthBinding, ProtocolDialect};
 use vela_protocol::{PolicyMode, ThinkingEffort, ThinkingMode, ToolFilter};
 
 use super::capabilities::ModelSpecList;
@@ -58,6 +58,7 @@ pub(crate) struct RawProviderConfig {
     pub(crate) base_url: Option<String>,
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
+    pub(crate) oauth: Option<OAuthBinding>,
     pub(crate) models: Option<ModelSpecList>,
     pub(crate) timeout_secs: Option<u64>,
     pub(crate) max_retries: Option<u32>,
@@ -77,6 +78,7 @@ impl fmt::Debug for RawProviderConfig {
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "***"))
             .field("api_key_env", &self.api_key_env)
+            .field("oauth", &self.oauth)
             .field("models", &self.models)
             .field("timeout_secs", &self.timeout_secs)
             .field("max_retries", &self.max_retries)

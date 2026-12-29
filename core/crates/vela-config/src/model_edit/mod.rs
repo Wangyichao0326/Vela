@@ -11,9 +11,12 @@ mod storage;
 use std::path::Path;
 
 use vela_protocol::PolicyMode;
-use vela_protocol::contracts::config::{ConfigReloadError, ModelConfigEdit};
+use vela_protocol::contracts::config::{
+    ConfigReloadError, ModelConfigEdit, OPENROUTER_API_BASE_URL,
+};
 
 use crate::loader::ConfigLoader;
+use crate::pipeline::reload_err;
 use crate::state::ConfigState;
 
 use document::edit_document;
@@ -41,6 +44,69 @@ pub(crate) fn apply_with_presets(
         loader,
         |doc, before| edit_document(doc, before, edit, presets),
         |before, candidate| verify_routes(before, candidate, edit),
+    )
+}
+
+pub(crate) fn save_openrouter_api_key(
+    loader: &ConfigLoader,
+    api_key: &vela_protocol::SecretString,
+) -> Result<ConfigState, ConfigReloadError> {
+    use toml_edit::{Item, Table, value};
+
+    apply_transaction(
+        loader,
+        |docs, _| {
+            let providers = docs
+                .providers
+                .entry("providers")
+                .or_insert_with(|| {
+                    let mut table = Table::new();
+                    table.set_implicit(true);
+                    Item::Table(table)
+                })
+                .as_table_like_mut()
+                .ok_or_else(|| reload_err("providers", "`providers` must be a TOML table"))?;
+            let entry = providers
+                .entry("openrouter")
+                .or_insert_with(|| Item::Table(Table::new()))
+                .as_table_like_mut()
+                .ok_or_else(|| {
+                    reload_err(
+                        "providers.openrouter",
+                        "`providers.openrouter` must be a TOML table",
+                    )
+                })?;
+            if let Some(preset) = entry.get("preset").and_then(Item::as_str)
+                && preset != "openrouter"
+            {
+                return Err(reload_err(
+                    "providers.openrouter.preset",
+                    "refusing to save an OpenRouter API key into a provider using another preset",
+                ));
+            }
+            if !entry.contains_key("preset") && !entry.contains_key("base_url") {
+                entry.insert("preset", value("openrouter"));
+            }
+            entry.remove("api_key_env");
+            entry.remove("oauth");
+            entry.insert("api_key", value(api_key.expose()));
+            Ok(())
+        },
+        |_, candidate| {
+            let provider = candidate.providers.get("openrouter").ok_or_else(|| {
+                reload_err(
+                    "providers.openrouter",
+                    "OpenRouter provider was not created",
+                )
+            })?;
+            if provider.base_url.trim_end_matches('/') != OPENROUTER_API_BASE_URL {
+                return Err(reload_err(
+                    "providers.openrouter.base_url",
+                    "refusing to save an OpenRouter API key for a non-OpenRouter endpoint",
+                ));
+            }
+            Ok(())
+        },
     )
 }
 

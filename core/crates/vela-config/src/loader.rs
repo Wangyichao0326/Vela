@@ -430,6 +430,17 @@ fn non_empty_var(env: &dyn EnvSource, key: &str) -> Option<String> {
     env.get_var(key).filter(|v| !v.trim().is_empty())
 }
 
+/// Resolves the effective user-global `core.toml` path from `VELA_CORE_CONFIG` or OS defaults.
+///
+/// Explicit CLI overrides are handled separately by [`ConfigLoader`].
+#[must_use]
+pub fn resolve_user_config_path(env: &dyn EnvSource) -> Option<PathBuf> {
+    if let Some(env_path) = non_empty_var(env, "VELA_CORE_CONFIG") {
+        return Some(PathBuf::from(env_path));
+    }
+    default_config_dir(env).map(|dir| dir.join("core.toml"))
+}
+
 /// The OS-specific directory for Vela's global files, before per-file overrides.
 #[must_use]
 pub fn default_config_dir(env: &dyn EnvSource) -> Option<PathBuf> {

@@ -140,6 +140,30 @@ pub enum StateEffect {
         /// Correlation identifier of the probe.
         id: u64,
     },
+    /// Start an interactive browser PKCE login flow.
+    StartOAuth {
+        /// Correlation identifier for the active login page.
+        id: u64,
+        /// Target provider flow.
+        target: crate::state::oauth::OAuthTarget,
+    },
+    /// Submit a pasted callback URL for an active PKCE login flow.
+    SubmitOAuthCallback {
+        /// Correlation identifier of the login flow.
+        id: u64,
+        /// Full redirect callback URL pasted by the user.
+        callback_url: String,
+    },
+    /// Re-open the authorization URL of an active PKCE login flow.
+    OpenOAuthUrl {
+        /// Correlation identifier of the login flow.
+        id: u64,
+    },
+    /// Cancel an active PKCE login flow.
+    CancelOAuth {
+        /// Correlation identifier of the login flow.
+        id: u64,
+    },
     /// Soft-delete a session via `VelaCore::trash_session`.
     TrashSession {
         /// Target session identifier.

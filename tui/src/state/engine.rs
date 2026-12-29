@@ -20,6 +20,7 @@ use super::handler::{StateHandler, reconcile_scroll_extents};
 use super::local_exec::LocalExecManager;
 use super::local_exec::inline_shell::InlineShellSpec;
 use super::local_exec::terminal_command::needs_terminal;
+use super::oauth::OAuthManager;
 use super::store::{AppStore, ResumeTarget};
 
 /// Top-level error raised by [`StateEngine`] initialization or dispatch.
@@ -44,6 +45,7 @@ pub struct StateEngine {
     scroll_extents: ScrollExtents,
     core_client: CoreClientBridge,
     local_exec: LocalExecManager,
+    oauth: OAuthManager,
     config_sync: ConfigSyncManager,
     async_tx: mpsc::UnboundedSender<StateEvent>,
     async_rx: mpsc::UnboundedReceiver<StateEvent>,
@@ -91,6 +93,7 @@ impl StateEngine {
             scroll_extents: ScrollExtents::default(),
             core_client,
             local_exec: LocalExecManager::new(),
+            oauth: OAuthManager::new(),
             config_sync,
             async_tx,
             async_rx,
@@ -176,6 +179,19 @@ impl StateEngine {
         {
             self.core_client.forget_probe(*id);
         }
+        match &event {
+            StateEvent::Management(super::events::ManagementEvent::OAuthStarted {
+                id,
+                auth_url,
+                ..
+            }) => self.oauth.record_started(*id, auth_url.clone()),
+            StateEvent::Management(super::events::ManagementEvent::OAuthFinished {
+                id, ..
+            }) => {
+                self.oauth.remove(*id);
+            }
+            _ => {}
+        }
         if let StateEvent::LocalExec(
             LocalExecEvent::InlineExited { exec_id, .. }
             | LocalExecEvent::InlineSpawnFailed { exec_id, .. },
@@ -207,6 +223,11 @@ impl StateEngine {
             return;
         };
         super::repo::spawn_probe(id, root, self.async_tx.clone());
+    }
+
+    pub(crate) fn set_core_config_path(&mut self, path: Option<PathBuf>) {
+        self.store.config.core_config_path.clone_from(&path);
+        self.oauth.set_core_config_path(path);
     }
 
     #[cfg(unix)]
@@ -408,6 +429,14 @@ impl StateEngine {
             StateEffect::ScanShellCompletions { cwd, draft } => {
                 super::local_exec::completion::spawn_scan(cwd, draft, self.async_tx.clone());
             }
+            StateEffect::StartOAuth { id, target } => {
+                self.oauth.start(id, target, self.async_tx.clone());
+            }
+            StateEffect::SubmitOAuthCallback { id, callback_url } => {
+                self.oauth.submit_callback(id, callback_url);
+            }
+            StateEffect::OpenOAuthUrl { id } => self.oauth.open_url(id),
+            StateEffect::CancelOAuth { id } => self.oauth.cancel(id),
             StateEffect::CreateSession { .. }
             | StateEffect::LoadSession { .. }
             | StateEffect::StartRun { .. }

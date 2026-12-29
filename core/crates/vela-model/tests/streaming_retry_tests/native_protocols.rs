@@ -26,6 +26,7 @@ fn native_runtime(
                     protocols: ProviderProtocols::single(protocol),
                     base_url: server.base_url.trim_end_matches("/v1").to_owned(),
                     api_key: Some(SecretString::new("test-native-key")),
+                    oauth: None,
                     models: vec![ModelSpec {
                         id: model.to_owned(),
                         protocol,

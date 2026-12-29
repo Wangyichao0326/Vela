@@ -10,8 +10,9 @@ mod runtime;
 pub use tokio::sync::mpsc::error::TryRecvError;
 pub use vela_bus::ShutdownReport;
 pub use vela_config::{
-    ConfigDiagnostic, EnvSource, MapEnv, ProcessEnv, ProviderCredentialStatus, ProviderDiagnostic,
-    RebuildConfigReport, SessionBackend, default_config_dir,
+    CompanionPaths, ConfigDiagnostic, EnvSource, MapEnv, ProcessEnv, ProviderCredentialStatus,
+    ProviderDiagnostic, RebuildConfigReport, SessionBackend, auth, default_config_dir,
+    resolve_user_config_path,
 };
 pub use vela_protocol as protocol;
 

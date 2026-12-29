@@ -7,13 +7,15 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use vela_bus::{BusHandle, MailboxSender};
+use vela_bus::{BusHandle, MailboxSender, ReplyHandle};
 use vela_protocol::contracts::config::{
-    ConfigRefreshPresets, ConfigReloadError, ModelConfigEdit, ModelPresets, PresetError,
+    AuthResolveToken, ConfigRefreshPresets, ConfigReloadError, ModelConfigEdit, ModelPresets,
+    PresetError, ResolvedBearerToken,
 };
-use vela_protocol::{Command, Envelope, PolicyMode, TraceContext};
+use vela_protocol::{Command, Envelope, PolicyMode, SystemError, TraceContext};
 
 use crate::{
+    auth::{AuthStore, refresh::AuthRefresher},
     cache::Cache,
     loader::ConfigLoader,
     pipeline::presets::{compose, download_ids},
@@ -42,8 +44,14 @@ pub(crate) struct PresetData {
     pub error: Option<PresetError>,
 }
 
+pub(crate) struct AuthJob {
+    pub(crate) request: AuthResolveToken,
+    pub(crate) reply: ReplyHandle<Result<ResolvedBearerToken, SystemError>>,
+}
+
 pub(crate) struct ConfigWorker {
     tx: Option<mpsc::Sender<ConfigOperation>>,
+    auth_tx: Option<mpsc::Sender<AuthJob>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -56,14 +64,15 @@ pub(crate) enum ConfigOperation {
 
 impl ConfigWorker {
     pub(crate) fn spawn(
-        bus: BusHandle,
-        mailbox: MailboxSender,
+        (bus, mailbox): (BusHandle, MailboxSender),
         loader: ConfigLoader,
         inputs: PresetInputs,
         url: String,
+        auth_store: Option<AuthStore>,
     ) -> Self {
         // The main loop admits one local transaction and one coalesced refresh.
         let (tx, rx) = mpsc::channel(2);
+        let (auth_tx, auth_rx) = mpsc::channel(32);
         let thread = thread::Builder::new()
             .name("vela-config-loader".to_owned())
             .spawn(move || {
@@ -77,12 +86,16 @@ impl ConfigWorker {
                         return;
                     }
                 };
-                runtime.block_on(run((&bus, &mailbox), &loader, rx, inputs, &url));
+                runtime.block_on(async move {
+                    spawn_auth_loop(auth_rx, auth_store);
+                    run((&bus, &mailbox), &loader, rx, inputs, &url).await;
+                });
                 runtime.shutdown_timeout(Duration::from_millis(250));
             })
             .ok();
         Self {
             tx: thread.as_ref().map(|_| tx),
+            auth_tx: thread.as_ref().map(|_| auth_tx),
             thread,
         }
     }
@@ -95,18 +108,57 @@ impl ConfigWorker {
             .map_err(|_| "config worker unavailable or busy")
     }
 
+    pub(crate) fn submit_auth(&self, job: AuthJob) {
+        let Some(tx) = self.auth_tx.as_ref() else {
+            job.reply.reply(Err(SystemError::model_provider(
+                "config auth worker unavailable",
+            )));
+            return;
+        };
+        if let Err(err) = tx.try_send(job) {
+            err.into_inner()
+                .reply
+                .reply(Err(SystemError::model_provider(
+                    "config auth worker unavailable or busy",
+                )));
+        }
+    }
+
     pub(crate) fn stop_accepting(&mut self) {
         self.tx.take();
+        self.auth_tx.take();
     }
 }
 
 impl Drop for ConfigWorker {
     fn drop(&mut self) {
         self.tx.take();
+        self.auth_tx.take();
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
     }
+}
+
+fn spawn_auth_loop(mut rx: mpsc::Receiver<AuthJob>, store: Option<AuthStore>) {
+    let refresher = store.map(|s| std::sync::Arc::new(AuthRefresher::new(s)));
+    tokio::spawn(async move {
+        while let Some(job) = rx.recv().await {
+            let Some(refresher) = refresher.clone() else {
+                job.reply.reply(Err(SystemError::model_provider(
+                    "no user-global config path is available for auth.toml",
+                )));
+                continue;
+            };
+            tokio::spawn(async move {
+                let res = refresher
+                    .resolve(&job.request)
+                    .await
+                    .map_err(SystemError::from);
+                job.reply.reply(res);
+            });
+        }
+    });
 }
 
 /// All updates and user edits are serialized in the worker. Recompute against

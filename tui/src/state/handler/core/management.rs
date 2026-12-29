@@ -59,6 +59,16 @@ pub(in crate::state::handler) fn handle_management(
         ManagementEvent::ModelProbeFinished { id, outcome } => {
             super::super::input::model_menu::probe_result(store, id, outcome);
         }
+        ManagementEvent::OAuthStarted {
+            id,
+            auth_url,
+            browser_opened,
+        } => {
+            super::super::input::model_menu::oauth_started(store, id, auth_url, browser_opened);
+        }
+        ManagementEvent::OAuthFinished { id, outcome } => {
+            super::super::input::model_menu::oauth_finished(store, id, outcome);
+        }
         ManagementEvent::CoreConfigReloaded(result) => apply_reload(store, result, now, effects),
         ManagementEvent::SessionTrashed {
             session_id,

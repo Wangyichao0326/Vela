@@ -24,6 +24,8 @@ pub struct CompanionPaths {
     pub presets: PathBuf,
     /// Vela-managed selections and generated model routes.
     pub state: PathBuf,
+    /// Vela-managed OAuth credentials (`0600` on Unix).
+    pub auth: PathBuf,
 }
 
 impl CompanionPaths {
@@ -41,11 +43,12 @@ impl CompanionPaths {
             providers: sibling("providers.toml"),
             presets: sibling("presets.toml"),
             state: sibling("state.toml"),
+            auth: sibling("auth.toml"),
         }
     }
 
-    pub(crate) fn all(&self) -> [&Path; 3] {
-        [&self.providers, &self.presets, &self.state]
+    pub(crate) fn all(&self) -> [&Path; 4] {
+        [&self.providers, &self.presets, &self.state, &self.auth]
     }
 }
 

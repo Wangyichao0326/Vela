@@ -226,6 +226,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn transport_sends_session_and_probe_headers_to_opencode_go() -> TestResult {
         let server = spawn_header_capture_server()?;
         let config = server.config;
@@ -235,6 +236,7 @@ mod tests {
             protocols: ProviderProtocols::single(ModelProtocol::ChatCompletions),
             base_url: "https://opencode.ai/inference/go/openai/v1".into(),
             api_key: Some(SecretString::new("sk-go")),
+            oauth: None,
             models: vec![ModelSpec {
                 id: "deepseek-v4.1-flash".into(),
                 protocol: ModelProtocol::ChatCompletions,

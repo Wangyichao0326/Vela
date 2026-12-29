@@ -226,6 +226,18 @@ fn insert_credential(
             }
             provider.insert("api_key", value(secret.expose()));
         }
+        ProviderCredential::OAuth(binding) => {
+            if binding.account.trim().is_empty() {
+                return Err(reload_err(
+                    "providers.oauth.account",
+                    "oauth account must not be empty",
+                ));
+            }
+            let mut table = InlineTable::new();
+            table.insert("scheme", Value::from(binding.scheme.as_str()));
+            table.insert("account", Value::from(binding.account.as_str()));
+            provider.insert("oauth", value(table));
+        }
     }
     Ok(())
 }

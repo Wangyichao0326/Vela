@@ -1,5 +1,6 @@
 //! Thin application shell (`app`): CLI entry, file logging, `TerminalGuard`, and main loop.
 
+mod auth;
 mod cli;
 mod files;
 mod headless;
@@ -49,9 +50,20 @@ pub fn run_sudo_askpass_helper() -> Option<std::process::ExitCode> {
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const TUI_WORKER_THREADS: usize = 2;
 
+fn tui_worker_threads() -> usize {
+    std::env::var("TOKIO_WORKER_THREADS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, |count| count.get().min(TUI_WORKER_THREADS))
+        })
+}
+
 pub(super) fn build_tui_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(TUI_WORKER_THREADS)
+        .worker_threads(tui_worker_threads())
         .thread_name("vela-tui-worker")
         .enable_all()
         .build()
@@ -120,6 +132,9 @@ pub fn run_cli() -> Result<(), AppError> {
         return Err(AppError::Cli(
             error.display(cli_language(&opts)).into_owned(),
         ));
+    }
+    if let Some(auth_cmd) = &opts.auth_command {
+        return auth::run_auth_command(&opts, auth_cmd);
     }
     if opts.show_help {
         println!("{}", i18n::text(cli_language(&opts), "cli-help"));
@@ -225,8 +240,7 @@ fn run_with_startup(
         Arc::clone(&core),
         working_directory,
         startup,
-        opts.language,
-        opts.resume,
+        (opts.core_config, opts.language, opts.resume),
     ));
 
     // Ensure spawned background tasks release cloned Arc<VelaCore> before synchronous shutdown.
@@ -250,12 +264,12 @@ async fn run_async_loop(
     core: Arc<VelaCore>,
     working_directory: PathBuf,
     startup: (ConfigSyncManager, TuiConfigLoadOutcome),
-    language: Option<UiLanguage>,
-    resume: Option<ResumeTarget>,
+    (core_config, language, resume): (Option<PathBuf>, Option<UiLanguage>, Option<ResumeTarget>),
 ) -> Result<(), AppError> {
     let mut term = TerminalGuard::enter()?;
-    let (state, startup_cmds) =
+    let (mut state, startup_cmds) =
         StateEngine::boot_preloaded(core, working_directory, startup, language, resume)?;
+    state.set_core_config_path(core_config);
     let input_cfg = state.store().config.tui_config.input.clone();
     let fps = state.store().config.tui_config.ui.fps;
 

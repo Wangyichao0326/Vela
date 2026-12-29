@@ -175,65 +175,6 @@ child.on('exit', (code, signal) => {
 `;
 }
 
-// POSIX 安装后用相对软链把 bin/vela.js 指向平台原生二进制，避免常驻 node 外壳进程。
-// Windows、--ignore-scripts 或缺失可选依赖时保持静默跳过，仍回退到 bin/vela.js 启动器。
-function postinstallJs() {
-  return `#!/usr/bin/env node
-'use strict';
-
-if (process.platform === 'win32') process.exit(0);
-
-const fs = require('node:fs');
-const path = require('node:path');
-
-const suffix = \`\${process.platform}-\${process.arch}\`;
-const pkgName = \`${SCOPE}/vela-\${suffix}\`;
-const exeName = 'vela';
-
-function resolveInstalledBinary() {
-  try {
-    const pkgJson = require.resolve(\`\${pkgName}/package.json\`);
-    return path.join(path.dirname(pkgJson), 'bin', exeName);
-  } catch {
-    return null;
-  }
-}
-
-try {
-  const targetBin = resolveInstalledBinary();
-  if (!targetBin || !fs.existsSync(targetBin)) process.exit(0);
-
-  const binDir = __dirname;
-  const launcherPath = path.join(binDir, 'vela.js');
-  const relTarget = path.relative(binDir, targetBin);
-
-  try {
-    fs.chmodSync(targetBin, 0o755);
-  } catch {}
-
-  try {
-    const stat = fs.lstatSync(launcherPath);
-    if (stat.isSymbolicLink() && fs.readlinkSync(launcherPath) === relTarget) {
-      process.exit(0);
-    }
-  } catch {}
-
-  const tmpPath = path.join(binDir, \`.vela.js.\${process.pid}.tmp\`);
-  try {
-    fs.symlinkSync(relTarget, tmpPath);
-    fs.renameSync(tmpPath, launcherPath);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {}
-    throw err;
-  }
-} catch {
-  // 链接失败时保留原有 JS 启动器，绝不阻塞 npm install
-}
-`;
-}
-
 function buildSubpackage(outRoot, version, t, binPath) {
   const pkgName = `${SCOPE}/vela-${t.suffix}`;
   const pkgDir = path.join(outRoot, `vela-${t.suffix}`);
@@ -268,9 +209,6 @@ function buildMainPackage(outRoot, version, available) {
   const launcherPath = path.join(binDir, 'vela.js');
   fs.writeFileSync(launcherPath, launcherJs(), { mode: 0o755 });
   fs.chmodSync(launcherPath, 0o755);
-  const postinstallPath = path.join(binDir, 'postinstall.js');
-  fs.writeFileSync(postinstallPath, postinstallJs(), { mode: 0o644 });
-  fs.chmodSync(postinstallPath, 0o644);
   copyLicenseAndChmod(pkgDir);
 
   const readme = rewriteReadmeLinks(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'));
@@ -290,7 +228,6 @@ function buildMainPackage(outRoot, version, available) {
     homepage: `${REPO_URL}#readme`,
     keywords: ['ai', 'agent', 'cli', 'tui', 'rust', 'llm'],
     bin: { vela: 'bin/vela.js' },
-    scripts: { postinstall: 'node bin/postinstall.js' },
     files: ['bin', 'README.md', 'LICENSE'],
     engines: { node: '>=18' },
     publishConfig: { access: 'public' },

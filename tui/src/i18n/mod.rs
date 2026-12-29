@@ -127,6 +127,15 @@ impl UiText {
         }
     }
 
+    /// Returns the Fluent message ID when this value is a localized message.
+    #[must_use]
+    pub const fn message_id(&self) -> Option<&'static str> {
+        match self {
+            Self::Message { id, .. } => Some(id),
+            Self::Literal(_) => None,
+        }
+    }
+
     /// Formats this value using the active UI language.
     #[must_use]
     pub fn display(&self, language: UiLanguage) -> Cow<'_, str> {

@@ -4,18 +4,22 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use vela_core::auth::{AccountKey, AuthStore};
+use vela_core::{CompanionPaths, ProcessEnv, resolve_user_config_path};
 use vela_protocol::contracts::config::{
-    ConfigEditModels, CustomModel, ModelConfigEdit, ModelProtocol, ProviderCredential,
-    ProviderProtocols,
+    ConfigEditModels, CustomModel, ModelConfigEdit, ModelProtocol, OAuthBinding, OAuthScheme,
+    ProviderCredential, ProviderProtocols,
 };
 use vela_protocol::{SecretString, ThinkingCapability, ThinkingEffort};
 
 use crate::contracts::OverlayEvent;
 use crate::i18n::UiText;
 use crate::state::effect::StateEffect;
+use crate::state::oauth::{OAuthResult, OAuthTarget};
 use crate::state::store::model_menu::{
-    Action, AfterSave, Auth, FormField, Frame, ModelEffort, ModelMenu, Page, Pending, ProviderForm,
-    Saved, model_effort, model_presets, presets, selectable_preset_ids, supports_effort,
+    Action, AfterSave, Auth, FormField, Frame, ModelEffort, ModelMenu, OAuthLoginState, OAuthStage,
+    Page, Pending, ProviderForm, Saved, model_effort, model_presets, presets,
+    selectable_preset_ids, supports_effort,
 };
 use crate::state::store::{ActiveOverlay, AppStore, PickerState, TextBuffer};
 
@@ -145,12 +149,17 @@ fn dispatch_event(
     let selected = frame.picker.selected;
     let is_manage = matches!(frame.page, Page::Manage);
     let is_models = matches!(frame.page, Page::Models { .. });
-    let event = menu_navigation(
-        event,
-        rows.get(selected).and_then(|row| row.action.as_ref()),
+    let selected_action = rows.get(selected).and_then(|row| row.action.as_ref());
+    let editing_callback = matches!(
+        selected_action,
+        Some(Action::Field(FormField::OAuthCallback))
     );
+    let event = menu_navigation(event, selected_action);
+    if handle_oauth_waiting_event(menu, &event, editing_callback, effects) {
+        return;
+    }
     match event {
-        OverlayEvent::Close => back(menu),
+        OverlayEvent::Close => back(menu, effects),
         OverlayEvent::SelectPrev => move_selection(menu, rows.len(), -1),
         OverlayEvent::SelectNext => move_selection(menu, rows.len(), 1),
         OverlayEvent::Tab { .. } if is_manage => switch_to_picker(store, menu),
@@ -215,6 +224,54 @@ fn dispatch_event(
     }
 }
 
+fn handle_oauth_waiting_event(
+    menu: &mut ModelMenu,
+    event: &OverlayEvent,
+    editing_callback: bool,
+    effects: &mut Vec<StateEffect>,
+) -> bool {
+    let Some(Frame {
+        page: Page::OAuthLogin(login),
+        picker,
+        status,
+        ..
+    }) = menu.pages.last_mut()
+    else {
+        return false;
+    };
+    let Some(auth_url) = login.auth_url().map(str::to_owned) else {
+        return false;
+    };
+    if editing_callback {
+        if matches!(event, OverlayEvent::Confirm) {
+            submit_oauth_callback(menu, effects);
+            return true;
+        }
+        return false;
+    }
+    match event {
+        OverlayEvent::FilterChar('o' | 'O') => {
+            effects.push(StateEffect::OpenOAuthUrl { id: login.id });
+            *status = vec![UiText::key("model-oauth-reopened")];
+        }
+        OverlayEvent::FilterChar('c' | 'C') => {
+            effects.push(StateEffect::CopyText {
+                text: auth_url,
+                dismiss: false,
+            });
+            *status = vec![UiText::key("model-oauth-copied")];
+        }
+        OverlayEvent::FilterChar('p' | 'P') => {
+            login.manual = true;
+            picker.selected = 0;
+            status.clear();
+        }
+        OverlayEvent::Paste(text) => paste_oauth_callback(menu, text.expose()),
+        _ => return false,
+    }
+    true
+}
+
 fn menu_navigation(event: OverlayEvent, selected: Option<&Action>) -> OverlayEvent {
     if matches!(selected, Some(Action::Field(_))) {
         return event;
@@ -267,11 +324,22 @@ fn move_selection(menu: &mut ModelMenu, len: usize, delta: isize) {
     }
 }
 
-fn back(menu: &mut ModelMenu) {
+fn back(menu: &mut ModelMenu, effects: &mut Vec<StateEffect>) {
     let Some(frame) = menu.pages.last() else {
         return;
     };
-    if matches!(frame.page, Page::Discard) {
+    if let Page::OAuthLogin(login) = &frame.page {
+        if matches!(
+            login.stage,
+            OAuthStage::Starting | OAuthStage::Waiting { .. }
+        ) {
+            effects.push(StateEffect::CancelOAuth { id: login.id });
+        }
+        menu.pages.pop();
+        if let Some(prev) = menu.pages.last_mut() {
+            prev.status = vec![UiText::key("model-oauth-cancelled")];
+        }
+    } else if matches!(frame.page, Page::Discard) {
         menu.pages.pop();
     } else if frame.dirty {
         menu.pages.push(Frame::new(Page::Discard));
@@ -341,6 +409,14 @@ fn edit_text(
             }
         };
         if changed {
+            if matches!(
+                (&frame.page, field),
+                (Page::ProviderForm(_), FormField::OAuthAccount)
+            ) && let Page::ProviderForm(form) = &mut frame.page
+            {
+                form.oauth_ready = false;
+                form.oauth_label = None;
+            }
             frame.dirty = true;
             frame.status.clear();
         }
@@ -396,8 +472,10 @@ fn field_buffer(page: &mut Page, field: FormField) -> Option<&mut TextBuffer> {
         (Page::ProviderForm(form), FormField::ApiKey) => match form.auth {
             Auth::Environment => Some(&mut form.key_env.buffer),
             Auth::Inline => Some(&mut form.key.buffer),
-            Auth::None => None,
+            Auth::None | Auth::OAuth => None,
         },
+        (Page::ProviderForm(form), FormField::OAuthAccount) => Some(&mut form.oauth_account.buffer),
+        (Page::OAuthLogin(login), FormField::OAuthCallback) => Some(&mut login.callback.buffer),
         (Page::ModelForm(form), FormField::ModelId) => Some(&mut form.id.buffer),
         (Page::ModelForm(form), FormField::ModelName) => Some(&mut form.name.buffer),
         (Page::ModelForm(form), FormField::Context) => Some(&mut form.context.buffer),
@@ -436,6 +514,21 @@ fn perform(
             }
             menu.pages.push(frame);
         }
+        Action::ProviderPresetOAuth(id) => {
+            let Some(preset) = presets(&store.config).iter().find(|p| p.id == id) else {
+                show_error(menu, UiText::key("model-catalog-unavailable"));
+                return;
+            };
+            let mut form = ProviderForm::new(Some(preset), &store.config);
+            if id == "openai" {
+                let suggested = unique_provider_name("openai-sub", &store.config);
+                form.name.buffer.set_text(suggested, false);
+            }
+            form.auth = Auth::OAuth;
+            let mut frame = Frame::new(Page::ProviderForm(form));
+            focus_start_oauth(&mut frame, store);
+            menu.pages.push(frame);
+        }
         Action::Protocol => {
             if let Some(frame) = menu.pages.last_mut() {
                 match &mut frame.page {
@@ -461,14 +554,58 @@ fn perform(
                 ..
             }) = menu.pages.last_mut()
             {
+                let supports_oauth = form.supports_oauth();
                 form.auth = match form.auth {
                     Auth::None => Auth::Inline,
                     Auth::Inline => Auth::Environment,
-                    Auth::Environment => Auth::None,
+                    Auth::Environment if supports_oauth => Auth::OAuth,
+                    Auth::Environment | Auth::OAuth => Auth::None,
                 };
                 *dirty = true;
             }
         }
+        Action::StartOAuth => start_oauth(menu, effects),
+        Action::OpenOAuthUrl => {
+            if let Some(Frame {
+                page: Page::OAuthLogin(login),
+                status,
+                ..
+            }) = menu.pages.last_mut()
+            {
+                effects.push(StateEffect::OpenOAuthUrl { id: login.id });
+                *status = vec![UiText::key("model-oauth-reopened")];
+            }
+        }
+        Action::CopyOAuthUrl => {
+            if let Some(Frame {
+                page: Page::OAuthLogin(login),
+                status,
+                ..
+            }) = menu.pages.last_mut()
+                && let Some(url) = login.auth_url()
+            {
+                effects.push(StateEffect::CopyText {
+                    text: url.to_owned(),
+                    dismiss: false,
+                });
+                *status = vec![UiText::key("model-oauth-copied")];
+            }
+        }
+        Action::ToggleOAuthManual => {
+            if let Some(Frame {
+                page: Page::OAuthLogin(login),
+                picker,
+                status,
+                ..
+            }) = menu.pages.last_mut()
+            {
+                login.manual = true;
+                picker.selected = 0;
+                status.clear();
+            }
+        }
+        Action::SubmitOAuthCallback => submit_oauth_callback(menu, effects),
+        Action::RetryOAuth => retry_oauth(menu, effects),
         Action::SaveProvider(add_models) => save_provider(store, menu, add_models, effects),
         Action::Mark(id) => {
             if let Some(Frame {
@@ -592,7 +729,7 @@ fn perform(
             menu.root = None;
         }
         Action::Root => switch_to_picker(store, menu),
-        Action::Back => back(menu),
+        Action::Back => back(menu, effects),
         Action::Discard => {
             menu.pages.pop();
             menu.pages.pop();
@@ -609,6 +746,36 @@ fn focus_api_key(frame: &mut Frame, store: &AppStore) {
     {
         frame.picker.selected = index;
     }
+}
+
+fn focus_start_oauth(frame: &mut Frame, store: &AppStore) {
+    if let Some(index) = frame
+        .rows(&store.config)
+        .iter()
+        .position(|row| matches!(row.action, Some(Action::StartOAuth)))
+    {
+        frame.picker.selected = index;
+    }
+}
+
+fn focus_save_and_models(frame: &mut Frame, config: &crate::state::store::ConfigSlice) {
+    if let Some(index) = frame
+        .rows(config)
+        .iter()
+        .position(|row| matches!(row.action, Some(Action::SaveProvider(true))))
+    {
+        frame.picker.selected = index;
+    }
+}
+
+fn unique_provider_name(base: &str, config: &crate::state::store::ConfigSlice) -> String {
+    if !config.providers.contains_key(base) {
+        return base.to_owned();
+    }
+    (2..=config.providers.len().saturating_add(2))
+        .map(|n| format!("{base}-{n}"))
+        .find(|candidate| !config.providers.contains_key(candidate))
+        .unwrap_or_else(|| base.to_owned())
 }
 
 fn save_provider(
@@ -642,6 +809,30 @@ fn save_provider(
             }
             ProviderCredential::Inline(SecretString::new(key))
         }
+        Auth::OAuth => {
+            if form.is_openrouter() {
+                if let Some(frame) = menu.pages.last_mut() {
+                    frame.status = vec![UiText::key("model-oauth-required")];
+                }
+                return;
+            }
+            let raw_account = form.oauth_account.buffer.as_str().trim();
+            let account = if raw_account.is_empty() {
+                "default".to_owned()
+            } else {
+                raw_account.to_owned()
+            };
+            if !oauth_account_available(store, &account) {
+                if let Some(frame) = menu.pages.last_mut() {
+                    frame.status = vec![UiText::key("model-oauth-required")];
+                }
+                return;
+            }
+            ProviderCredential::OAuth(OAuthBinding {
+                scheme: OAuthScheme::OpenAiChatGpt,
+                account,
+            })
+        }
     };
     let request = ModelConfigEdit::AddProvider {
         name: name.clone(),
@@ -657,6 +848,20 @@ fn save_provider(
         AfterSave::Provider { name, add_models },
         effects,
     );
+}
+
+fn oauth_account_available(store: &AppStore, account: &str) -> bool {
+    let Some(core_path) = store
+        .config
+        .core_config_path
+        .clone()
+        .or_else(|| resolve_user_config_path(&ProcessEnv))
+    else {
+        return false;
+    };
+    let auth_path = CompanionPaths::for_config(&core_path).auth;
+    let key = AccountKey::new(OAuthScheme::OpenAiChatGpt, account);
+    AuthStore::new(auth_path).get(&key).ok().flatten().is_some()
 }
 
 fn toggle_all(store: &AppStore, menu: &mut ModelMenu) {
@@ -998,6 +1203,190 @@ pub(in crate::state::handler) fn config_result(
     }
 }
 
+fn start_oauth(menu: &mut ModelMenu, effects: &mut Vec<StateEffect>) {
+    let Some(Frame {
+        page: Page::ProviderForm(form),
+        ..
+    }) = menu.pages.last()
+    else {
+        return;
+    };
+    let target = if form.is_openrouter() {
+        OAuthTarget::OpenRouter
+    } else {
+        let raw = form.oauth_account.buffer.as_str().trim();
+        let account = if raw.is_empty() {
+            "default".to_owned()
+        } else {
+            raw.to_owned()
+        };
+        OAuthTarget::OpenAi { account }
+    };
+    let id = next_request();
+    effects.push(StateEffect::StartOAuth {
+        id,
+        target: target.clone(),
+    });
+    menu.pages
+        .push(Frame::new(Page::OAuthLogin(OAuthLoginState::new(
+            id, target,
+        ))));
+}
+
+fn submit_oauth_callback(menu: &mut ModelMenu, effects: &mut Vec<StateEffect>) {
+    let Some(frame) = menu.pages.last_mut() else {
+        return;
+    };
+    let Page::OAuthLogin(login) = &frame.page else {
+        return;
+    };
+    let raw = login.callback.buffer.as_str().trim().to_owned();
+    if raw.is_empty() {
+        frame.status = vec![UiText::key("model-oauth-callback-required")];
+        return;
+    }
+    effects.push(StateEffect::SubmitOAuthCallback {
+        id: login.id,
+        callback_url: raw,
+    });
+    frame.status.clear();
+}
+
+fn paste_oauth_callback(menu: &mut ModelMenu, raw: &str) {
+    let clean: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    if clean.trim().is_empty() {
+        return;
+    }
+    if let Some(Frame {
+        page: Page::OAuthLogin(login),
+        picker,
+        status,
+        ..
+    }) = menu.pages.last_mut()
+    {
+        login.manual = true;
+        login.callback.buffer.set_text(clean, false);
+        picker.selected = 0;
+        status.clear();
+    }
+}
+
+fn retry_oauth(menu: &mut ModelMenu, effects: &mut Vec<StateEffect>) {
+    let Some(frame) = menu.pages.last_mut() else {
+        return;
+    };
+    let Page::OAuthLogin(login) = &mut frame.page else {
+        return;
+    };
+    let id = next_request();
+    login.id = id;
+    login.stage = OAuthStage::Starting;
+    login.manual = false;
+    login.callback.buffer.set_text(String::new(), false);
+    frame.picker.selected = 0;
+    frame.status.clear();
+    effects.push(StateEffect::StartOAuth {
+        id,
+        target: login.target.clone(),
+    });
+}
+
+pub(in crate::state::handler) fn oauth_started(
+    store: &mut AppStore,
+    id: u64,
+    auth_url: String,
+    browser_opened: bool,
+) {
+    let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut() else {
+        return;
+    };
+    let Some(Frame {
+        page: Page::OAuthLogin(login),
+        picker,
+        status,
+        ..
+    }) = menu.pages.last_mut()
+    else {
+        return;
+    };
+    if login.id != id {
+        return;
+    }
+    login.manual = !browser_opened;
+    login.stage = OAuthStage::Waiting {
+        auth_url,
+        browser_opened,
+    };
+    picker.selected = 0;
+    status.clear();
+}
+
+pub(in crate::state::handler) fn oauth_finished(
+    store: &mut AppStore,
+    id: u64,
+    outcome: Result<OAuthResult, String>,
+) {
+    let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut() else {
+        return;
+    };
+    let Some(Frame {
+        page: Page::OAuthLogin(login),
+        ..
+    }) = menu.pages.last()
+    else {
+        return;
+    };
+    if login.id != id {
+        return;
+    }
+    match outcome {
+        Err(error) => {
+            if let Some(Frame {
+                page: Page::OAuthLogin(login),
+                status,
+                ..
+            }) = menu.pages.last_mut()
+            {
+                login.stage = OAuthStage::Failed(error);
+                status.clear();
+            }
+        }
+        Ok(result) => {
+            menu.pages.pop();
+            if let Some(Frame {
+                page: Page::ProviderForm(form),
+                status,
+                dirty,
+                ..
+            }) = menu.pages.last_mut()
+            {
+                match result {
+                    OAuthResult::OpenAi { account, label } => {
+                        let display = label.unwrap_or_else(|| account.clone());
+                        form.auth = Auth::OAuth;
+                        form.oauth_ready = true;
+                        form.oauth_label = Some(display.clone());
+                        form.oauth_account.buffer.set_text(account, false);
+                        *status = vec![UiText::with_args(
+                            "model-oauth-connected",
+                            [("account", display)],
+                        )];
+                    }
+                    OAuthResult::OpenRouter { api_key } => {
+                        form.auth = Auth::Inline;
+                        form.key.buffer.set_text(api_key.expose().to_owned(), false);
+                        *status = vec![UiText::key("model-oauth-openrouter-ready")];
+                    }
+                }
+                *dirty = true;
+                if let Some(frame) = menu.pages.last_mut() {
+                    focus_save_and_models(frame, &store.config);
+                }
+            }
+        }
+    }
+}
+
 pub(in crate::state::handler) fn probe_result(
     store: &mut AppStore,
     id: u64,
@@ -1027,6 +1416,254 @@ pub(in crate::state::handler) fn probe_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_auth_cycle_login_cancel_and_completion() -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = sample_presets_store();
+        let all_presets = presets(&store.config);
+        let openai_preset = &all_presets[0];
+        let openrouter_preset = &all_presets[1];
+        let deepseek_preset = &all_presets[2];
+
+        assert!(ProviderForm::new(Some(openai_preset), &store.config).supports_oauth());
+        assert!(ProviderForm::new(Some(openrouter_preset), &store.config).supports_oauth());
+        assert!(!ProviderForm::new(Some(deepseek_preset), &store.config).supports_oauth());
+
+        let mut form = ProviderForm::new(Some(openai_preset), &store.config);
+        form.auth = Auth::OAuth;
+        open(&mut store, Page::ProviderForm(form));
+        let mut effects = Vec::new();
+        if let Some(ActiveOverlay::ModelManager(mut menu)) = store.ui_view.overlay.take() {
+            perform(
+                &mut store,
+                &mut menu,
+                Action::StartOAuth,
+                Instant::now(),
+                &mut effects,
+            );
+            store.ui_view.overlay = Some(ActiveOverlay::ModelManager(menu));
+        }
+        let id = match effects.first() {
+            Some(StateEffect::StartOAuth { id, .. }) => *id,
+            other => return Err(format!("expected StartOAuth effect, got {other:?}").into()),
+        };
+        oauth_started(&mut store, id, "https://auth.openai.com/test".into(), false);
+        oauth_finished(
+            &mut store,
+            id,
+            Ok(OAuthResult::OpenAi {
+                account: "work".into(),
+                label: Some("alice@example.com".into()),
+            }),
+        );
+        let Some(ActiveOverlay::ModelManager(menu)) = &store.ui_view.overlay else {
+            return Err("expected ModelManager overlay".into());
+        };
+        let Some(frame) = menu.pages.last() else {
+            return Err("expected ProviderForm frame".into());
+        };
+        let Page::ProviderForm(form) = &frame.page else {
+            return Err("expected ProviderForm after OAuth finished".into());
+        };
+        assert!(form.oauth_ready);
+        assert_eq!(form.oauth_label.as_deref(), Some("alice@example.com"));
+        assert_eq!(form.oauth_account.buffer.as_str(), "work");
+        assert_eq!(
+            frame.status.first(),
+            Some(&UiText::with_args(
+                "model-oauth-connected",
+                [("account", "alice@example.com")],
+            ))
+        );
+        let rows = frame.rows(&store.config);
+        assert!(matches!(
+            rows.get(frame.picker.selected)
+                .and_then(|r| r.action.as_ref()),
+            Some(Action::SaveProvider(true))
+        ));
+        assert!(rows.iter().any(|r| {
+            matches!(r.action, Some(Action::StartOAuth))
+                && r.detail
+                    .as_ref()
+                    .is_some_and(|d| d.message_id() == Some("model-oauth-status-connected"))
+        }));
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn oauth_waiting_auto_mode_hides_url_supports_shortcuts_and_direct_paste_submit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = AppStore::default();
+        let target = OAuthTarget::OpenAi {
+            account: "default".into(),
+        };
+        let auth_url = "https://auth.openai.com/api/accounts/authorize?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A35937%2Fcallback&state=s1";
+        open(
+            &mut store,
+            Page::OAuthLogin(OAuthLoginState::new(7, target)),
+        );
+        oauth_started(&mut store, 7, auth_url.into(), true);
+
+        let mut effects = Vec::new();
+        handle(
+            &mut store,
+            OverlayEvent::FilterChar('c'),
+            Instant::now(),
+            &mut effects,
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [StateEffect::CopyText { text, dismiss: false }] if text == auth_url
+        ));
+
+        if let Some(ActiveOverlay::ModelManager(menu)) = &store.ui_view.overlay
+            && let Some(frame) = menu.pages.last()
+        {
+            let context = frame
+                .context(&store.config)
+                .into_iter()
+                .map(|t| t.display(crate::config::UiLanguage::English).into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!context.contains("response_type=code"));
+            assert!(context.contains("http://127.0.0.1:35937/callback"));
+        } else {
+            return Err("expected OAuthLogin frame".into());
+        }
+
+        effects.clear();
+        handle(
+            &mut store,
+            OverlayEvent::FilterChar('o'),
+            Instant::now(),
+            &mut effects,
+        );
+        assert_eq!(effects, vec![StateEffect::OpenOAuthUrl { id: 7 }]);
+
+        let callback = "http://127.0.0.1:35937/callback?code=abc&state=s1";
+        effects.clear();
+        handle(
+            &mut store,
+            OverlayEvent::Paste(SecretString::new(callback)),
+            Instant::now(),
+            &mut effects,
+        );
+        if let Some(ActiveOverlay::ModelManager(menu)) = &store.ui_view.overlay
+            && let Some(frame) = menu.pages.last()
+            && let Page::OAuthLogin(login) = &frame.page
+        {
+            assert!(login.manual);
+            assert_eq!(login.callback.buffer.as_str(), callback);
+            let ctx = frame
+                .context(&store.config)
+                .into_iter()
+                .map(|t| t.display(crate::config::UiLanguage::English).into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(ctx.contains("Authorization code detected"));
+        } else {
+            return Err("expected manual OAuthLogin frame after paste".into());
+        }
+
+        effects.clear();
+        handle(
+            &mut store,
+            OverlayEvent::Confirm,
+            Instant::now(),
+            &mut effects,
+        );
+        assert_eq!(
+            effects,
+            vec![StateEffect::SubmitOAuthCallback {
+                id: 7,
+                callback_url: callback.into(),
+            }]
+        );
+        Ok(())
+    }
+
+    fn sample_presets_store() -> AppStore {
+        use vela_protocol::contracts::config::{ModelPresets, ProviderPreset};
+
+        let mut store = AppStore::default();
+        let make_preset = |id: &str, name: &str, proto| ProviderPreset {
+            id: id.into(),
+            name: name.into(),
+            available: true,
+            protocols: ProviderProtocols::single(proto),
+            base_url: "https://example.com/v1".into(),
+            api_key_env: None,
+            models: Vec::new(),
+        };
+        store.config.presets = Some(std::sync::Arc::new(ModelPresets {
+            providers: vec![
+                make_preset("openai", "OpenAI", ModelProtocol::Responses),
+                make_preset("openrouter", "OpenRouter", ModelProtocol::ChatCompletions),
+                make_preset("deepseek", "DeepSeek", ModelProtocol::ChatCompletions),
+            ],
+            ..Default::default()
+        }));
+        store
+    }
+
+    #[test]
+    fn preset_picker_groups_oauth_and_api_sections() {
+        let store = sample_presets_store();
+        let (all_rows, oauth_count) =
+            crate::state::store::model_menu::preset_rows_grouped(&store.config, "");
+        assert_eq!(oauth_count, 2);
+        assert!(matches!(
+            all_rows[0].action,
+            Some(Action::ProviderPresetOAuth("openai"))
+        ));
+        assert!(matches!(
+            all_rows[1].action,
+            Some(Action::ProviderPresetOAuth("openrouter"))
+        ));
+        assert!(all_rows.iter().all(|row| row.detail.is_none()));
+
+        let (chatgpt_rows, chatgpt_oauth) =
+            crate::state::store::model_menu::preset_rows_grouped(&store.config, "chatgpt");
+        assert_eq!((chatgpt_oauth, chatgpt_rows.len()), (1, 2));
+
+        let (oauth_rows, only_oauth) =
+            crate::state::store::model_menu::preset_rows_grouped(&store.config, "oauth");
+        assert_eq!((only_oauth, oauth_rows.len()), (2, 3));
+    }
+
+    #[test]
+    fn oauth_preset_shortcut_opens_oauth_form_and_focuses_login()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = sample_presets_store();
+        open(&mut store, Page::Presets);
+        let mut effects = Vec::new();
+        if let Some(ActiveOverlay::ModelManager(mut menu)) = store.ui_view.overlay.take() {
+            perform(
+                &mut store,
+                &mut menu,
+                Action::ProviderPresetOAuth("openai"),
+                Instant::now(),
+                &mut effects,
+            );
+            store.ui_view.overlay = Some(ActiveOverlay::ModelManager(menu));
+        }
+        let Some(ActiveOverlay::ModelManager(menu)) = &store.ui_view.overlay else {
+            return Err("missing model manager".into());
+        };
+        let frame = menu.pages.last().ok_or("missing provider form frame")?;
+        let Page::ProviderForm(form) = &frame.page else {
+            return Err("expected ProviderForm".into());
+        };
+        assert_eq!(form.auth, Auth::OAuth);
+        assert_eq!(form.name.buffer.as_str(), "openai-sub");
+        let rows = frame.rows(&store.config);
+        assert!(matches!(
+            rows[frame.picker.selected].action,
+            Some(Action::StartOAuth)
+        ));
+        Ok(())
+    }
     use crate::config::TuiConfig;
     use crate::state::store::model_menu::ModelForm;
 

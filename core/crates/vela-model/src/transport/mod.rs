@@ -10,14 +10,34 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reqwest::Client;
+use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
-use vela_protocol::SystemError;
 use vela_protocol::contracts::config::{ProviderConfig, ProviderSnapshot};
+use vela_protocol::{SecretString, SystemError};
 
 use crate::config::ModelModuleConfig;
 
 pub(crate) use executor::{GenerateDispatch, WorkerEndpoints, spawn_generate_task};
+
+/// Cached dynamic OAuth bearer token held on a [`ProviderPool`].
+#[derive(Clone)]
+pub(crate) struct CachedBearerToken {
+    pub(crate) token: SecretString,
+    pub(crate) fingerprint: String,
+}
+
+impl CachedBearerToken {
+    pub(crate) fn from_secret(token: SecretString) -> Self {
+        let digest = Sha256::digest(token.expose().as_bytes());
+        let mut fingerprint = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(fingerprint, "{byte:02x}");
+        }
+        Self { token, fingerprint }
+    }
+}
 
 /// Per-provider HTTP client pool and bounded concurrency/queue state.
 pub(crate) struct ProviderPool {

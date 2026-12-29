@@ -137,6 +137,157 @@ pub struct ModelSpec {
     pub capabilities: ModelCapabilities,
 }
 
+/// Supported third-party account authorization schemes.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthScheme {
+    /// `OpenAI` "Sign in with `ChatGPT`" dynamic PKCE OAuth (`chatgpt.tokens.use.direct`).
+    OpenAiChatGpt,
+    /// `xAI` Grok OAuth Device Flow (`SuperGrok` / `X Premium`).
+    Xai,
+}
+
+/// Approved `OpenAI` OAuth API base URL.
+pub const OPENAI_OAUTH_BASE_URL: &str = "https://api.openai.com/v1";
+/// Approved `OpenRouter` API base URL for newly provisioned keys.
+pub const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+impl OAuthScheme {
+    /// Stable lowercase identifier used in config files and CLI output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiChatGpt => "open_ai_chat_gpt",
+            Self::Xai => "xai",
+        }
+    }
+
+    /// Whether token refresh and request-time injection are implemented for this scheme.
+    #[must_use]
+    pub const fn is_supported(self) -> bool {
+        matches!(self, Self::OpenAiChatGpt)
+    }
+}
+
+/// Checks that a configured provider base URL is an approved credential destination.
+#[must_use]
+pub fn oauth_base_url_allowed(scheme: OAuthScheme, base_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    match scheme {
+        OAuthScheme::OpenAiChatGpt => {
+            openai_api_url(&url) && matches!(url.path().trim_end_matches('/'), "/v1")
+        }
+        OAuthScheme::Xai => false,
+    }
+}
+
+/// Checks that a final model request URL is an approved credential destination.
+#[must_use]
+pub fn oauth_request_url_allowed(scheme: OAuthScheme, request_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(request_url.trim()) else {
+        return false;
+    };
+    match scheme {
+        OAuthScheme::OpenAiChatGpt => {
+            openai_api_url(&url) && (url.path() == "/v1" || url.path().starts_with("/v1/"))
+        }
+        OAuthScheme::Xai => false,
+    }
+}
+
+fn openai_api_url(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("api.openai.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+/// Dynamic OAuth reference stored on a provider instead of a static API key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthBinding {
+    /// OAuth provider protocol and token endpoint family.
+    pub scheme: OAuthScheme,
+    /// Logical account slot key inside `auth.toml`.
+    #[serde(default = "default_oauth_account")]
+    pub account: String,
+}
+
+fn default_oauth_account() -> String {
+    "default".to_owned()
+}
+
+/// Non-sensitive summary of a stored OAuth account for CLI/TUI display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthAccountSummary {
+    /// OAuth scheme.
+    pub scheme: OAuthScheme,
+    /// Account slot identifier.
+    pub account: String,
+    /// Optional display label (e.g. email or account handle), never a secret.
+    pub label: Option<String>,
+    /// Token expiration timestamp (Unix epoch seconds), if known.
+    pub expires_at_secs: Option<u64>,
+    /// Granted scope names relevant to plan usage verification.
+    pub scopes: Vec<String>,
+    /// Whether a refresh token is persisted.
+    pub has_refresh_token: bool,
+}
+
+/// Resolved short-lived bearer token returned by `vela-config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedBearerToken {
+    /// Bearer access token (redacted in `Debug`).
+    pub token: SecretString,
+    /// Optional Unix epoch seconds when the access token expires.
+    pub expires_at_secs: Option<u64>,
+}
+
+/// Resolves (and refreshes if needed) an OAuth bearer token for a configured provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthResolveToken {
+    /// OAuth scheme.
+    pub scheme: OAuthScheme,
+    /// Account slot inside `auth.toml`.
+    pub account: String,
+    /// When `true`, forces refresh if the stored token still matches `rejected_fingerprint`.
+    pub force_refresh: bool,
+    /// Optional SHA-256 hex digest of a token that just failed with HTTP 401.
+    pub rejected_fingerprint: Option<String>,
+}
+
+impl Command for AuthResolveToken {
+    type Reply = Result<ResolvedBearerToken, SystemError>;
+}
+
+/// Lists non-sensitive summaries of persisted OAuth accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AuthListAccounts;
+
+impl Command for AuthListAccounts {
+    type Reply = Result<Vec<AuthAccountSummary>, SystemError>;
+}
+
+/// Removes persisted credentials for an OAuth account slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthLogout {
+    /// OAuth scheme.
+    pub scheme: OAuthScheme,
+    /// Account slot inside `auth.toml`.
+    pub account: String,
+}
+
+impl Command for AuthLogout {
+    type Reply = Result<(), SystemError>;
+}
+
 /// Runtime configuration for a single LLM provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderConfig {
@@ -146,6 +297,8 @@ pub struct ProviderConfig {
     pub base_url: String,
     /// Resolved API key credential (redacted in `Debug` output).
     pub api_key: Option<SecretString>,
+    /// Optional dynamic OAuth account binding resolved via `vela-config`.
+    pub oauth: Option<OAuthBinding>,
     /// Configured model specifications.
     pub models: Vec<ModelSpec>,
     /// Request timeout in seconds.
@@ -468,6 +621,8 @@ pub enum ProviderCredential {
     Environment(String),
     /// Key stored in the user's global configuration.
     Inline(SecretString),
+    /// Dynamic OAuth account binding persisted in `auth.toml`.
+    OAuth(OAuthBinding),
 }
 
 /// Values entered in the custom model form. Other capabilities come from local defaults.

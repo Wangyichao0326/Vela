@@ -14,6 +14,7 @@ pub(crate) mod events;
 pub(crate) mod fuzzy;
 pub(crate) mod handler;
 pub(crate) mod local_exec;
+pub(crate) mod oauth;
 pub(crate) mod repo;
 pub(crate) mod store;
 

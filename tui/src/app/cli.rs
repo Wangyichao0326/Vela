@@ -12,6 +12,7 @@ use crate::i18n::{self, UiText};
 use crate::state::ResumeTarget;
 
 use super::AppError;
+use super::auth::{self, AuthCliCommand};
 
 /// Parsed CLI options for the `vela-tui` binary.
 #[allow(
@@ -58,6 +59,8 @@ pub struct CliOptions {
     pub show_paths: bool,
     /// Validate configuration files, print a redacted summary, and exit (`--check-config`).
     pub check_config: bool,
+    /// Optional `auth` subcommand (`vela auth login|status|logout`).
+    pub auth_command: Option<AuthCliCommand>,
 }
 
 /// Parses CLI arguments from an arbitrary iterator (for deterministic testing).
@@ -93,10 +96,22 @@ pub(super) fn parse_options(
     let mut first_error = None;
     let mut iter = args.into_iter().map(Into::into).peekable();
     let _bin = iter.next();
+    if iter
+        .peek()
+        .is_some_and(|arg| arg.to_string_lossy() == "auth")
+    {
+        let _ = iter.next();
+        parse_auth_tail(iter, &mut opts, &mut first_error);
+        return (opts, first_error);
+    }
     let mut positional_only = false;
 
     while let Some(arg) = iter.next() {
         let s = arg.to_string_lossy();
+        if !positional_only && s == "auth" {
+            parse_auth_tail(iter, &mut opts, &mut first_error);
+            return (opts, first_error);
+        }
         if !positional_only && s == "--" {
             positional_only = true;
             continue;
@@ -112,6 +127,50 @@ pub(super) fn parse_options(
     }
 
     (opts, first_error)
+}
+
+fn parse_auth_tail(
+    iter: impl Iterator<Item = OsString>,
+    opts: &mut CliOptions,
+    first_error: &mut Option<UiText>,
+) {
+    let mut iter = iter.peekable();
+    let mut rest = Vec::new();
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy().into_owned();
+        if let Some((flag, value)) = s.strip_prefix("--").and_then(|body| body.split_once('=')) {
+            let flag = format!("--{flag}");
+            if matches!(flag.as_str(), "--core-config" | "--lang") {
+                if let Err(error) = apply_inline_option(opts, &s, &flag, OsString::from(value)) {
+                    first_error.get_or_insert(error);
+                }
+                continue;
+            }
+        }
+        if matches!(s.as_str(), "--core-config" | "--lang") {
+            match next_flag_value(&s, &mut iter) {
+                Ok(value) => {
+                    if let Err(error) = apply_value_option(opts, &s, value) {
+                        first_error.get_or_insert(error);
+                    }
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+            continue;
+        }
+        rest.push(s);
+    }
+    if first_error.is_some() {
+        return;
+    }
+    match auth::parse_auth_args(&rest) {
+        Ok(cmd) => opts.auth_command = Some(cmd),
+        Err(msg) => {
+            *first_error = Some(UiText::Literal(msg));
+        }
+    }
 }
 
 fn assign_positional_directory(options: &mut CliOptions, arg: OsString) -> Result<(), UiText> {
@@ -351,6 +410,40 @@ mod tests {
             assert_eq!(opts.resume, Some(ResumeTarget::Query("my-session".into())));
             assert_eq!(opts.prompt.as_deref(), Some("summarize"));
             assert_eq!(opts.working_directory, Some(PathBuf::from(".")));
+        }
+    }
+
+    #[test]
+    fn auth_subcommand_accepts_global_core_config_before_or_after() {
+        let before = parse_cli_args([
+            "vela-tui",
+            "--core-config",
+            "/tmp/custom-core.toml",
+            "auth",
+            "status",
+        ]);
+        assert!(before.is_ok(), "{before:?}");
+        if let Ok(opts) = before {
+            assert_eq!(
+                opts.core_config,
+                Some(PathBuf::from("/tmp/custom-core.toml"))
+            );
+            assert_eq!(opts.auth_command, Some(AuthCliCommand::Status));
+        }
+
+        let after = parse_cli_args([
+            "vela-tui",
+            "auth",
+            "status",
+            "--core-config=/tmp/other-core.toml",
+        ]);
+        assert!(after.is_ok(), "{after:?}");
+        if let Ok(opts) = after {
+            assert_eq!(
+                opts.core_config,
+                Some(PathBuf::from("/tmp/other-core.toml"))
+            );
+            assert_eq!(opts.auth_command, Some(AuthCliCommand::Status));
         }
     }
 

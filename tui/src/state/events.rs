@@ -170,6 +170,22 @@ pub enum ManagementEvent {
         /// Request elapsed time in milliseconds, or a redacted diagnostic.
         outcome: Result<u128, String>,
     },
+    /// Interactive OAuth login loopback listener started and authorization URL is ready.
+    OAuthStarted {
+        /// Correlation identifier of the login flow.
+        id: u64,
+        /// Authorization URL to display in the modal.
+        auth_url: String,
+        /// Whether a system browser was launched automatically.
+        browser_opened: bool,
+    },
+    /// Interactive OAuth login completed or failed.
+    OAuthFinished {
+        /// Correlation identifier of the login flow.
+        id: u64,
+        /// Outcome containing non-sensitive summary or provisioned `OpenRouter` key.
+        outcome: Result<crate::state::oauth::OAuthResult, String>,
+    },
     /// Result of `VelaCore::reload_config` triggered by `/reload`.
     CoreConfigReloaded(Result<ConfigReloadReply, String>),
     /// Result of `VelaCore::trash_session`.

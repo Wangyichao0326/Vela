@@ -1,6 +1,7 @@
 //! Configuration and kernel catalog slice of [`super::AppStore`].
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use vela_protocol::contracts::config::{ModelPresets, PresetSyncStatus, ProviderSummary};
 
@@ -68,6 +69,8 @@ pub struct ConfigSlice {
     pub language_override: Option<UiLanguage>,
     /// Latest kernel `core.toml` revision observed from Config.
     pub core_config_revision: Option<u64>,
+    /// Explicit user-global `core.toml` path passed to the TUI, if any.
+    pub(crate) core_config_path: Option<PathBuf>,
     /// Available non-sensitive agent profiles from Config.
     pub profiles: Vec<ProfileSummary>,
     /// Available provider models from Config.

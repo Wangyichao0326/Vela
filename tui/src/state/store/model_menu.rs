@@ -46,6 +46,7 @@ pub(crate) enum Page {
     Presets,
     Provider(String),
     ProviderForm(ProviderForm),
+    OAuthLogin(OAuthLoginState),
     Models {
         provider: String,
         selected: BTreeSet<String>,
@@ -122,11 +123,54 @@ impl Field {
     }
 }
 
+#[allow(
+    clippy::enum_variant_names,
+    reason = "OAuth is the standard protocol name matching ProviderCredential::OAuth"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Auth {
     None,
     Environment,
     Inline,
+    OAuth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OAuthStage {
+    Starting,
+    Waiting {
+        auth_url: String,
+        browser_opened: bool,
+    },
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OAuthLoginState {
+    pub(crate) id: u64,
+    pub(crate) target: crate::state::oauth::OAuthTarget,
+    pub(crate) stage: OAuthStage,
+    pub(crate) callback: Field,
+    pub(crate) manual: bool,
+}
+
+impl OAuthLoginState {
+    pub(crate) fn new(id: u64, target: crate::state::oauth::OAuthTarget) -> Self {
+        Self {
+            id,
+            target,
+            stage: OAuthStage::Starting,
+            callback: Field::default(),
+            manual: false,
+        }
+    }
+
+    pub(crate) fn auth_url(&self) -> Option<&str> {
+        match &self.stage {
+            OAuthStage::Waiting { auth_url, .. } => Some(auth_url.as_str()),
+            OAuthStage::Starting | OAuthStage::Failed(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,11 +180,22 @@ pub(crate) struct ProviderForm {
     pub(crate) url: Field,
     pub(crate) key_env: Field,
     pub(crate) key: Field,
+    pub(crate) oauth_account: Box<Field>,
     pub(crate) protocols: ProviderProtocols,
     pub(crate) auth: Auth,
+    pub(crate) oauth_ready: bool,
+    pub(crate) oauth_label: Option<String>,
 }
 
 impl ProviderForm {
+    pub(crate) fn supports_oauth(&self) -> bool {
+        matches!(self.preset_id.as_deref(), Some("openai" | "openrouter"))
+    }
+
+    pub(crate) fn is_openrouter(&self) -> bool {
+        self.preset_id.as_deref() == Some("openrouter")
+    }
+
     pub(crate) fn new(preset: Option<&ProviderPreset>, config: &ConfigSlice) -> Self {
         let id = preset.map_or("", |preset| preset.id.as_str());
         let name = if id.is_empty() || !config.providers.contains_key(id) {
@@ -161,6 +216,7 @@ impl ProviderForm {
                 masked: true,
                 ..Field::default()
             },
+            oauth_account: Box::new(Field::new("default")),
             protocols: preset.map_or_else(
                 || ProviderProtocols::single(ModelProtocol::ChatCompletions),
                 |p| p.protocols.clone(),
@@ -170,6 +226,8 @@ impl ProviderForm {
             } else {
                 Auth::Inline
             },
+            oauth_ready: false,
+            oauth_label: None,
         }
     }
 }
@@ -251,6 +309,8 @@ pub(crate) enum FormField {
     ProviderName,
     Url,
     ApiKey,
+    OAuthAccount,
+    OAuthCallback,
     ModelId,
     ModelName,
     Context,
@@ -260,10 +320,17 @@ pub(crate) enum FormField {
 pub(crate) enum Action {
     Open(Box<Page>),
     ProviderPreset(Option<String>),
+    ProviderPresetOAuth(&'static str),
     RefreshPresets,
     Field(FormField),
     Protocol,
     Auth,
+    StartOAuth,
+    OpenOAuthUrl,
+    CopyOAuthUrl,
+    ToggleOAuthManual,
+    SubmitOAuthCallback,
+    RetryOAuth,
     SaveProvider(bool),
     Mark(String),
     ToggleAll,
@@ -400,6 +467,7 @@ impl Frame {
             Page::Manage => "model-manage-title",
             Page::Provider(_) => "model-provider-manage-title",
             Page::Presets | Page::ProviderForm(_) => "model-provider-title",
+            Page::OAuthLogin(_) => "model-oauth-title",
             Page::Models { .. } | Page::ModelForm(_) => "model-add-title",
             Page::TestModels(_) | Page::Test(_) => "model-probe-title",
             Page::Remove { .. } | Page::Replacements(_) => "model-remove-title",
@@ -428,6 +496,7 @@ impl Frame {
             Page::Provider(provider) => provider_actions(config, provider),
             Page::Presets => preset_rows(config, query),
             Page::ProviderForm(form) => provider_rows(form),
+            Page::OAuthLogin(login) => oauth_rows(login),
             Page::Models { provider, selected } => {
                 add_model_rows(config, provider, selected, query)
             }
@@ -482,6 +551,14 @@ impl Frame {
             Page::ProviderForm(form) if form.auth == Auth::Inline => {
                 vec![UiText::key("model-key-storage")]
             }
+            Page::ProviderForm(form) if form.auth == Auth::OAuth => {
+                vec![UiText::key(if form.is_openrouter() {
+                    "model-oauth-storage-openrouter"
+                } else {
+                    "model-oauth-storage-openai"
+                })]
+            }
+            Page::OAuthLogin(login) => oauth_context(login),
             Page::Presets if config.presets.is_none() => {
                 vec![UiText::key("model-catalog-unavailable")]
             }
@@ -678,27 +755,62 @@ fn provider_actions(config: &ConfigSlice, provider: &str) -> Vec<Row> {
     ]
 }
 
-fn preset_rows(config: &ConfigSlice, query: &str) -> Vec<Row> {
-    let mut rows: Vec<_> = presets(config)
-        .iter()
-        .filter(|preset| matches_filter(query, &preset.name) || matches_filter(query, &preset.id))
-        .map(|preset| {
-            let row = Row::action(
-                UiText::from(preset.name.as_str()),
-                Action::ProviderPreset(Some(preset.id.clone())),
-            );
-            if preset.available {
-                row
-            } else {
-                row.disabled("model-adapter-unavailable")
-            }
-        })
-        .collect();
+fn oauth_shortcut_matches(query: &str, id: &str, label: &str) -> bool {
+    matches_filter(query, id)
+        || matches_filter(query, "oauth")
+        || matches_filter(query, "login")
+        || matches_filter(query, label)
+        || (id == "openai" && matches_filter(query, "chatgpt"))
+}
+
+pub(crate) fn preset_rows_grouped(config: &ConfigSlice, query: &str) -> (Vec<Row>, usize) {
+    let list = presets(config);
+    let mut rows = Vec::new();
+    for (id, label_key, search_label) in [
+        (
+            "openai",
+            "model-oauth-preset-openai",
+            "OpenAI ChatGPT subscription OAuth 订阅 登录",
+        ),
+        (
+            "openrouter",
+            "model-oauth-preset-openrouter",
+            "OpenRouter browser sign-in OAuth 浏览器 登录",
+        ),
+    ] {
+        if list.iter().any(|p| p.id == id && p.available)
+            && oauth_shortcut_matches(query, id, search_label)
+        {
+            rows.push(Row::key(label_key, Action::ProviderPresetOAuth(id)));
+        }
+    }
+    let oauth_count = rows.len();
+    rows.extend(
+        list.iter()
+            .filter(|preset| {
+                matches_filter(query, &preset.name) || matches_filter(query, &preset.id)
+            })
+            .map(|preset| {
+                let row = Row::action(
+                    UiText::from(preset.name.as_str()),
+                    Action::ProviderPreset(Some(preset.id.clone())),
+                );
+                if preset.available {
+                    row
+                } else {
+                    row.disabled("model-adapter-unavailable")
+                }
+            }),
+    );
     rows.push(Row::key(
         "model-custom-provider",
         Action::ProviderPreset(None),
     ));
-    rows
+    (rows, oauth_count)
+}
+
+fn preset_rows(config: &ConfigSlice, query: &str) -> Vec<Row> {
+    preset_rows_grouped(config, query).0
 }
 
 fn protocol_label(protocol: ModelProtocol) -> &'static str {
@@ -731,6 +843,7 @@ fn provider_rows(form: &ProviderForm) -> Vec<Row> {
         Auth::None => "model-auth-none",
         Auth::Environment => "model-auth-env",
         Auth::Inline => "model-auth-inline",
+        Auth::OAuth => "model-auth-oauth",
     };
     let mut rows = vec![
         Row::field("model-provider-name", FormField::ProviderName, &form.name),
@@ -746,6 +859,33 @@ fn provider_rows(form: &ProviderForm) -> Vec<Row> {
             &form.key_env,
         )),
         Auth::Inline => rows.push(Row::field("model-key", FormField::ApiKey, &form.key)),
+        Auth::OAuth => {
+            if !form.is_openrouter() {
+                rows.push(Row::field(
+                    "model-oauth-account",
+                    FormField::OAuthAccount,
+                    &form.oauth_account,
+                ));
+            }
+            if form.oauth_ready {
+                let label = form
+                    .oauth_label
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        let raw = form.oauth_account.buffer.as_str().trim();
+                        if raw.is_empty() { "default" } else { raw }
+                    });
+                rows.push(Row::key("model-oauth-reauth", Action::StartOAuth).detail(
+                    UiText::with_args(
+                        "model-oauth-status-connected",
+                        [("account", label.to_owned())],
+                    ),
+                ));
+            } else {
+                rows.push(Row::key("model-oauth-start", Action::StartOAuth));
+            }
+        }
     }
     rows.extend([
         Row::key("model-save-provider-and-models", Action::SaveProvider(true)),
@@ -753,6 +893,102 @@ fn provider_rows(form: &ProviderForm) -> Vec<Row> {
         Row::key("model-back", Action::Back),
     ]);
     rows
+}
+
+fn oauth_rows(login: &OAuthLoginState) -> Vec<Row> {
+    match &login.stage {
+        OAuthStage::Starting => vec![Row::key("model-oauth-cancel", Action::Back)],
+        OAuthStage::Waiting { .. } if !login.manual => vec![
+            Row::key("model-oauth-open-browser", Action::OpenOAuthUrl),
+            Row::key("model-oauth-copy-url", Action::CopyOAuthUrl),
+            Row::key("model-oauth-manual-mode", Action::ToggleOAuthManual),
+            Row::key("model-oauth-cancel", Action::Back),
+        ],
+        OAuthStage::Waiting { .. } => vec![
+            Row::field(
+                "model-oauth-callback",
+                FormField::OAuthCallback,
+                &login.callback,
+            ),
+            Row::key("model-oauth-submit-callback", Action::SubmitOAuthCallback),
+            Row::key("model-oauth-copy-url", Action::CopyOAuthUrl),
+            Row::key("model-oauth-open-browser", Action::OpenOAuthUrl),
+            Row::key("model-oauth-cancel", Action::Back),
+        ],
+        OAuthStage::Failed(_) => vec![
+            Row::key("model-retry", Action::RetryOAuth),
+            Row::key("model-back", Action::Back),
+        ],
+    }
+}
+
+fn oauth_context(login: &OAuthLoginState) -> Vec<UiText> {
+    match &login.stage {
+        OAuthStage::Starting => vec![UiText::key("model-oauth-starting")],
+        OAuthStage::Waiting {
+            auth_url,
+            browser_opened,
+        } => {
+            if !login.manual {
+                let mut lines = vec![UiText::key("model-oauth-waiting-browser")];
+                if let Some(uri) = extract_redirect_uri(auth_url) {
+                    lines.push(UiText::with_args("model-oauth-listening", [("uri", uri)]));
+                }
+                lines.push(UiText::key("model-oauth-waiting-tip"));
+                return lines;
+            }
+            let mut lines = vec![UiText::key("model-oauth-waiting-manual")];
+            if !*browser_opened {
+                lines.push(UiText::from(auth_url.as_str()));
+            } else if let Some(uri) = extract_redirect_uri(auth_url) {
+                lines.push(UiText::with_args("model-oauth-listening", [("uri", uri)]));
+            }
+            if let Some(hint) = callback_input_hint(login.callback.buffer.as_str()) {
+                lines.push(UiText::key(hint));
+            }
+            lines
+        }
+        OAuthStage::Failed(error) => vec![UiText::with_args(
+            "model-oauth-failed",
+            [("error", error.clone())],
+        )],
+    }
+}
+
+fn extract_redirect_uri(auth_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(auth_url).ok()?;
+    parsed
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri" || k == "callback_url")
+        .map(|(_, v)| v.into_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn callback_input_hint(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let mut has_code = false;
+    let mut has_error = false;
+    for (k, v) in parsed.query_pairs() {
+        if v.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "code" => has_code = true,
+            "error" => has_error = true,
+            _ => {}
+        }
+    }
+    if has_error {
+        Some("model-oauth-callback-error-detected")
+    } else if has_code {
+        Some("model-oauth-callback-detected")
+    } else {
+        None
+    }
 }
 
 pub(crate) fn model_presets<'a>(config: &'a ConfigSlice, provider: &str) -> &'a [ModelSpec] {

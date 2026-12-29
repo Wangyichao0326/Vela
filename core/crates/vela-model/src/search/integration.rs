@@ -29,6 +29,7 @@ fn providers() -> ProviderSnapshot {
         protocols: ProviderProtocols::single(ModelProtocol::Messages),
         base_url: "https://api.anthropic.com".into(),
         api_key: Some(SecretString::new("test-key")),
+        oauth: None,
         models: vec![ModelSpec {
             id: "research".into(),
             protocol: ModelProtocol::Messages,

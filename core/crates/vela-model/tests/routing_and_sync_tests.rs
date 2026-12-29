@@ -122,6 +122,7 @@ fn openai_provider(base_url: &str, models: Vec<ModelSpec>) -> ProviderConfig {
         protocols: ProviderProtocols::single(ModelProtocol::ChatCompletions),
         base_url: base_url.to_owned(),
         api_key: Some(SecretString::new("sk-test")),
+        oauth: None,
         models,
         timeout_secs: 5,
         max_retries: 0,

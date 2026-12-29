@@ -3,7 +3,7 @@
 use std::fmt;
 
 use vela_protocol::ProfileId;
-use vela_protocol::contracts::config::{ProfileSummary, ProviderProtocols};
+use vela_protocol::contracts::config::{OAuthScheme, ProfileSummary, ProviderProtocols};
 
 use crate::state::ConfigState;
 
@@ -22,6 +22,13 @@ pub enum ProviderCredentialStatus {
     },
     /// Inline credential configured directly (never exposed in diagnostics).
     InlineRedacted,
+    /// Dynamic OAuth account binding referencing `auth.toml`.
+    OAuth {
+        /// OAuth provider scheme.
+        scheme: OAuthScheme,
+        /// Logical account slot name.
+        account: String,
+    },
     /// No credential configured for this provider.
     None,
 }
@@ -32,6 +39,7 @@ impl fmt::Display for ProviderCredentialStatus {
             Self::EnvLoaded { var_name } => write!(f, "env:{var_name} (loaded)"),
             Self::EnvUnset { var_name } => write!(f, "env:{var_name} (unset)"),
             Self::InlineRedacted => f.write_str("***"),
+            Self::OAuth { scheme, account } => write!(f, "oauth:{}:{account}", scheme.as_str()),
             Self::None => f.write_str("none"),
         }
     }

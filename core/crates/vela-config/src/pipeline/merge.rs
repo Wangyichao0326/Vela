@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::capabilities::ModelSpecList;
 use vela_protocol::contracts::config::{
-    ConfigReloadError, ContextConfig, ModelProtocol, ModelRule, ModelSpec, ProtocolDialect,
-    ProviderPreset, ProviderProtocols,
+    ConfigReloadError, ContextConfig, ModelProtocol, ModelRule, ModelSpec, OAuthBinding,
+    ProtocolDialect, ProviderPreset, ProviderProtocols,
 };
 use vela_protocol::{ModelOptions, PolicyMode, ThinkingMode, ToolFilter};
 
@@ -32,6 +32,7 @@ pub(crate) struct PromptFileOrigin {
 pub(crate) enum RawCredential {
     Env(String),
     Inline(String),
+    OAuth(OAuthBinding),
 }
 
 /// Original instance overrides. Re-resolve these for every catalog revision.
@@ -278,10 +279,13 @@ fn merge_provider(
     raw: RawProviderConfig,
     name: &str,
 ) -> Result<(), ConfigReloadError> {
-    if raw.api_key.is_some() && raw.api_key_env.is_some() {
+    let cred_count = usize::from(raw.api_key.is_some())
+        + usize::from(raw.api_key_env.is_some())
+        + usize::from(raw.oauth.is_some());
+    if cred_count > 1 {
         return Err(reload_err(
             format!("providers.{name}"),
-            "cannot specify both `api_key` and `api_key_env` in the same layer",
+            "cannot specify more than one of `api_key`, `api_key_env`, and `oauth` in the same layer",
         ));
     }
     target.route = ProviderRoute {
@@ -305,6 +309,15 @@ fn merge_provider(
             ));
         }
         target.credential = Some(RawCredential::Env(var_name));
+    }
+    if let Some(oauth) = raw.oauth {
+        if oauth.account.trim().is_empty() {
+            return Err(reload_err(
+                format!("providers.{name}.oauth.account"),
+                "oauth.account must not be empty",
+            ));
+        }
+        target.credential = Some(RawCredential::OAuth(oauth));
     }
     if let Some(val) = raw.timeout_secs {
         target.timeout_secs = Some(val);

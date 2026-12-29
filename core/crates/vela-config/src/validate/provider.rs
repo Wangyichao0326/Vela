@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use vela_protocol::SecretString;
-use vela_protocol::contracts::config::{ConfigReloadError, ModelPresets, ProviderConfig};
+use vela_protocol::contracts::config::{
+    ConfigReloadError, ModelPresets, ProviderConfig, oauth_base_url_allowed,
+};
 
 use crate::diagnostics::ProviderCredentialStatus;
 use crate::loader::EnvSource;
@@ -66,7 +68,8 @@ pub(crate) fn build_providers(
             ));
         }
 
-        let (api_key, cred_status) = resolve_credential(name, raw.credential.as_ref(), env)?;
+        let (api_key, oauth, cred_status) = resolve_credential(name, raw.credential.as_ref(), env)?;
+        validate_oauth_binding(name, &base_url, oauth.as_ref())?;
         if let Some(id) = &raw.preset_id {
             preset_bindings.insert(
                 name.clone(),
@@ -84,6 +87,7 @@ pub(crate) fn build_providers(
                 protocols,
                 base_url,
                 api_key,
+                oauth,
                 models,
                 timeout_secs,
                 max_retries: raw.effective_max_retries(),
@@ -100,21 +104,56 @@ pub(crate) fn build_providers(
     })
 }
 
+fn validate_oauth_binding(
+    name: &str,
+    base_url: &str,
+    oauth: Option<&vela_protocol::contracts::config::OAuthBinding>,
+) -> Result<(), ConfigReloadError> {
+    let Some(binding) = oauth else {
+        return Ok(());
+    };
+    if !binding.scheme.is_supported() {
+        return Err(reload_err(
+            format!("providers.{name}.oauth.scheme"),
+            format!(
+                "OAuth scheme `{}` is not supported yet",
+                binding.scheme.as_str()
+            ),
+        ));
+    }
+    if !oauth_base_url_allowed(binding.scheme, base_url) {
+        return Err(reload_err(
+            format!("providers.{name}.base_url"),
+            "OAuth credentials may only be sent to the provider's approved HTTPS API endpoint",
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_credential(
     provider: &str,
     cred: Option<&RawCredential>,
     env: &dyn EnvSource,
-) -> Result<(Option<SecretString>, ProviderCredentialStatus), ConfigReloadError> {
+) -> Result<
+    (
+        Option<SecretString>,
+        Option<vela_protocol::contracts::config::OAuthBinding>,
+        ProviderCredentialStatus,
+    ),
+    ConfigReloadError,
+> {
     match cred {
-        None => Ok((None, ProviderCredentialStatus::None)),
+        None => Ok((None, None, ProviderCredentialStatus::None)),
         Some(RawCredential::Env(var_name)) => match env.get_var(var_name) {
             Some(val) if !val.is_empty() => Ok((
                 Some(SecretString::new(val)),
+                None,
                 ProviderCredentialStatus::EnvLoaded {
                     var_name: var_name.clone(),
                 },
             )),
             _ => Ok((
+                None,
                 None,
                 ProviderCredentialStatus::EnvUnset {
                     var_name: var_name.clone(),
@@ -130,8 +169,17 @@ fn resolve_credential(
             }
             Ok((
                 Some(SecretString::new(secret)),
+                None,
                 ProviderCredentialStatus::InlineRedacted,
             ))
         }
+        Some(RawCredential::OAuth(binding)) => Ok((
+            None,
+            Some(binding.clone()),
+            ProviderCredentialStatus::OAuth {
+                scheme: binding.scheme,
+                account: binding.account.clone(),
+            },
+        )),
     }
 }

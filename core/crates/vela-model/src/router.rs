@@ -195,6 +195,7 @@ mod tests {
             protocols: ProviderProtocols::single(protocol),
             base_url: "https://api.example.com/v1".to_owned(),
             api_key: None,
+            oauth: None,
             models,
             timeout_secs: 60,
             max_retries: 2,

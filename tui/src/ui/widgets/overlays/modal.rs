@@ -16,7 +16,7 @@ use crate::contracts::{HitTarget, RectArea, SessionChoice};
 use crate::i18n::{self, UiText};
 use crate::state::store::config::{POLICY_MODES, policy_mode_label};
 use crate::state::store::extensions::{Entry, Section};
-use crate::state::store::model_menu::{ModelMenu, Page, Pending};
+use crate::state::store::model_menu::{Action, FormField, ModelMenu, OAuthStage, Page, Pending};
 use crate::state::store::ui_view::{SessionDialog, SessionDialogMode, SessionDialogTarget};
 use crate::state::store::{ActiveOverlay, AppStore, DetailSource, PickerState, SessionActivity};
 use crate::ui::theme::ThemePalette;
@@ -32,7 +32,7 @@ use super::{
     paint_list_search, paint_list_surface,
 };
 use models::ModelPanel;
-use providers::ProviderPanel;
+use providers::{PresetPanel, ProviderPanel};
 
 pub(crate) fn compact_picker_size(
     overlay: &ActiveOverlay,
@@ -65,6 +65,10 @@ pub(crate) fn compact_picker_size(
             let frame = menu.pages.last()?;
             if matches!(frame.page, Page::Manage) {
                 let panel = ProviderPanel::new(&store.config, &frame.picker, width, height_limit);
+                return Some((width, panel.height().min(height_limit)));
+            }
+            if matches!(frame.page, Page::Presets) {
+                let panel = PresetPanel::new(&store.config, &frame.picker);
                 return Some((width, panel.height().min(height_limit)));
             }
             let text_width = usize::from(width).saturating_sub(COMMAND_PREFIX_WIDTH);
@@ -477,7 +481,7 @@ fn paint_picker_columns(
     paint_line(buf, row.x, row.y, row.width, &Line::from(spans));
 }
 
-fn model_context_lines(menu: &ModelMenu, store: &AppStore, width: usize) -> Vec<String> {
+fn model_context_lines(menu: &ModelMenu, store: &AppStore, width: usize) -> Vec<(String, bool)> {
     let Some(frame) = menu.pages.last() else {
         return Vec::new();
     };
@@ -492,7 +496,15 @@ fn model_context_lines(menu: &ModelMenu, store: &AppStore, width: usize) -> Vec<
     let language = store.config.language();
     context
         .into_iter()
-        .flat_map(|item| wrap_plain_text(&item.display(language), width))
+        .flat_map(|item| {
+            let is_success = matches!(
+                item.message_id(),
+                Some("model-oauth-connected" | "model-oauth-openrouter-ready")
+            );
+            wrap_plain_text(&item.display(language), width)
+                .into_iter()
+                .map(move |line| (line, is_success))
+        })
         .collect()
 }
 
@@ -511,6 +523,10 @@ fn render_model_manager(
     let frame = menu.pages.last()?;
     if matches!(frame.page, Page::Manage) {
         let panel = ProviderPanel::new(&store.config, &frame.picker, area.width, area.height);
+        return Some(panel.render(buf, area, palette));
+    }
+    if matches!(frame.page, Page::Presets) {
+        let panel = PresetPanel::new(&store.config, &frame.picker);
         return Some(panel.render(buf, area, palette));
     }
     let language = store.config.language();
@@ -537,11 +553,16 @@ fn render_model_manager(
     let rows = frame.rows(&store.config);
     let min_list_rows = rows.len().min(3);
     let context_rows = usize::from(bottom.saturating_sub(y)).saturating_sub(min_list_rows);
-    for line in model_context_lines(menu, store, usize::from(inner.width))
+    for (line, is_success) in model_context_lines(menu, store, usize::from(inner.width))
         .into_iter()
         .take(context_rows)
     {
-        paint_model_text(buf, inner, y, &line, palette.text_secondary());
+        let style = if is_success {
+            Style::new().fg(palette.accent_success)
+        } else {
+            palette.text_secondary()
+        };
+        paint_model_text(buf, inner, y, &line, style);
         y += 1;
     }
     let selected = frame.picker.selected.min(rows.len().saturating_sub(1));
@@ -567,7 +588,13 @@ fn render_model_manager(
             }
             text.push_str("  [");
             let prefix_width = text.width();
-            let input_width = row_width.saturating_sub(prefix_width + 1).min(24);
+            let is_oauth_callback =
+                matches!(row.action, Some(Action::Field(FormField::OAuthCallback)));
+            let input_width = if is_oauth_callback {
+                row_width.saturating_sub(prefix_width + 1)
+            } else {
+                row_width.saturating_sub(prefix_width + 1).min(24)
+            };
             let mut display_input = input.clone();
             if is_selected && input_width > 0 {
                 display_input.insert(*cursor_byte, '│');
@@ -603,6 +630,18 @@ fn render_model_manager(
         i18n::text(language, "model-saving")
     } else if matches!(frame.page, Page::Thinking(_)) {
         i18n::text(language, "model-thinking-help")
+    } else if matches!(
+        &frame.page,
+        Page::OAuthLogin(login) if matches!(login.stage, OAuthStage::Waiting { .. })
+    ) {
+        if matches!(
+            rows.get(selected).and_then(|row| row.action.as_ref()),
+            Some(Action::Field(FormField::OAuthCallback))
+        ) {
+            i18n::text(language, "model-oauth-callback-help")
+        } else {
+            i18n::text(language, "model-oauth-help")
+        }
     } else if rows.get(selected).is_some_and(|row| row.input.is_some()) {
         i18n::text(language, "model-form-help")
     } else if let Page::Models {

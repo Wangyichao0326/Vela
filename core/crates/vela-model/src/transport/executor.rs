@@ -316,11 +316,41 @@ pub(super) enum AttemptOutcome {
         retry_after: Option<Duration>,
         emitted_delta: bool,
     },
+    Unauthorized {
+        rejected_fingerprint: String,
+    },
     Fatal {
         kind: ProviderErrorKind,
         message: String,
     },
     Cancelled,
+}
+
+async fn execute_attempt_with_auth_retry(
+    ctx: &RetryContext<'_>,
+    attempt: u32,
+    auth_retried: &mut bool,
+) -> AttemptOutcome {
+    let allow_auth_retry = ctx.request.visibility != ModelVisibility::ConnectivityProbe;
+    let mut force_refresh_fp: Option<String> = None;
+    loop {
+        let result = execute_single_attempt(
+            ctx,
+            attempt,
+            force_refresh_fp.as_deref(),
+            allow_auth_retry && !*auth_retried,
+        )
+        .await;
+        match result {
+            AttemptOutcome::Unauthorized {
+                rejected_fingerprint,
+            } if allow_auth_retry && !*auth_retried => {
+                *auth_retried = true;
+                force_refresh_fp = Some(rejected_fingerprint);
+            }
+            other => return other,
+        }
+    }
 }
 
 async fn execute_with_retries(ctx: &RetryContext<'_>) -> Result<ModelGenerateReply, SystemError> {
@@ -329,6 +359,7 @@ async fn execute_with_retries(ctx: &RetryContext<'_>) -> Result<ModelGenerateRep
     } else {
         ctx.pool.config.max_retries.saturating_add(1)
     };
+    let mut auth_retried = false;
     for attempt in 1..=max_attempts {
         if ctx.cancel.is_cancelled() {
             return Err(record_terminal_error(
@@ -339,7 +370,7 @@ async fn execute_with_retries(ctx: &RetryContext<'_>) -> Result<ModelGenerateRep
         }
 
         emit_started_if_visible(ctx, attempt);
-        match execute_single_attempt(ctx, attempt).await {
+        match execute_attempt_with_auth_retry(ctx, attempt, &mut auth_retried).await {
             AttemptOutcome::Success { reply, timing } => {
                 tracing::debug!(
                     provider = %ctx.route.provider_name,
@@ -373,6 +404,13 @@ async fn execute_with_retries(ctx: &RetryContext<'_>) -> Result<ModelGenerateRep
             }
             AttemptOutcome::Fatal { kind, message } => {
                 return Err(record_terminal_error(ctx, kind, message));
+            }
+            AttemptOutcome::Unauthorized { .. } => {
+                return Err(record_terminal_error(
+                    ctx,
+                    ProviderErrorKind::Rejected,
+                    "upstream HTTP 401 after OAuth token refresh; please run `vela auth login`",
+                ));
             }
             AttemptOutcome::Transient {
                 message,

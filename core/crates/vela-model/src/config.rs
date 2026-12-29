@@ -14,7 +14,7 @@ pub const DEFAULT_RETRY_MAX_DELAY_MS: u64 = 10_000;
 /// Startup configuration for the `Model` streaming gateway module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelModuleConfig {
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     pub(crate) mock_provider: Option<std::net::SocketAddr>,
     /// Number of Tokio worker threads (`1..=2` recommended).
     pub worker_threads: usize,
@@ -31,7 +31,7 @@ pub struct ModelModuleConfig {
 impl Default for ModelModuleConfig {
     fn default() -> Self {
         Self {
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             mock_provider: None,
             worker_threads: DEFAULT_WORKER_THREADS,
             default_max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
@@ -53,6 +53,15 @@ impl ModelModuleConfig {
     #[must_use]
     pub fn with_worker_threads(mut self, threads: usize) -> Self {
         self.worker_threads = threads.max(1);
+        self
+    }
+
+    /// Routes all model HTTP traffic to a local test server in debug builds.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_mock_provider(mut self, addr: std::net::SocketAddr) -> Self {
+        self.mock_provider = Some(addr);
         self
     }
 

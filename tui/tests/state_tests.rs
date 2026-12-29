@@ -1901,6 +1901,8 @@ async fn model_menu_preset_selection_and_effort_persist_across_reload()
     // Empty picker defaults to management. Picking OpenAI focuses the API key field.
     overlay(&mut engine, OverlayEvent::Confirm)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
+    overlay(&mut engine, OverlayEvent::SelectNext)?;
+    overlay(&mut engine, OverlayEvent::SelectNext)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
     overlay(&mut engine, OverlayEvent::SelectNext)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
@@ -2051,7 +2053,9 @@ async fn deepseek_preset_is_selectable_and_supports_max_effort()
     )))?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
-    overlay(&mut engine, OverlayEvent::SelectNext)?;
+    for _ in 0..3 {
+        overlay(&mut engine, OverlayEvent::SelectNext)?;
+    }
     overlay(&mut engine, OverlayEvent::Confirm)?;
     // Environment-variable authentication remains available with the preset's suggested name.
     overlay(&mut engine, OverlayEvent::SelectPrev)?;
