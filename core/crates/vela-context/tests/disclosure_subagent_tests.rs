@@ -276,6 +276,8 @@ fn req_for(session_id: &str, seq: u64, delta: Option<HistoryEntry>) -> Envelope<
             last_usage: None,
             last_usage_seq: None,
             is_final_step: false,
+            role: vela_protocol::SessionRole::Standard,
+            has_hand: false,
             cancellation: CancellationToken::new(),
         },
     )
@@ -399,6 +401,8 @@ fn sub_session_filters_restricted_tools_and_keeps_small_catalog_dynamic()
                 last_usage: None,
                 last_usage_seq: None,
                 is_final_step: false,
+                role: vela_protocol::SessionRole::Standard,
+                has_hand: false,
                 cancellation: CancellationToken::new(),
             },
         ),

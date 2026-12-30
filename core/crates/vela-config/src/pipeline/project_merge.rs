@@ -22,6 +22,9 @@ pub(crate) fn merge_project_layer(
     raw: RawConfig,
     origin_dir: Option<&Path>,
 ) -> Result<(), ConfigReloadError> {
+    if raw.hybrid.is_some() {
+        return Err(reload_err("hybrid", "hybrid model routing is user-global"));
+    }
     if raw.web_search.is_some() {
         return Err(reload_err(
             "web_search",
@@ -55,7 +58,13 @@ pub(crate) fn merge_project_layer(
             },
         );
 
+    let pins_default_model = raw.core.default_model.is_some();
     merge_core(&mut merged.core, raw.core);
+    if pins_default_model {
+        // A workspace-level default model outranks the user-global `[hybrid].brain` pointer,
+        // just like CLI `--model` and a saved picker choice do.
+        merged.brain_overridden = true;
+    }
     for (name, prof) in raw.profiles {
         merge_project_profile(merged, &name, prof, origin_dir, &baseline)?;
     }

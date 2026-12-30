@@ -108,6 +108,8 @@ ContextAssemble (Command)
 ├── last_usage: Option<TokenUsage>     // Real usage returned by previous ModelGenerate in this session (for calibration)
 ├── last_usage_seq: Option<u64>        // Latest history seq corresponding to last_usage
 ├── is_final_step: bool                // Whether profile.max_steps final step is reached (appends wrap-up notice when true; tool list unchanged)
+├── role: SessionRole                  // Standard | Brain | Eye | Hand (selects tool exposure and prompt guidance)
+├── has_hand: bool                     // Whether hybrid mode exposes `delegate_hand` in this session (meaningful for Brain)
 └── cancellation: CancellationToken    // Cancellation token bound to the corresponding Run
 ```
 
@@ -188,9 +190,11 @@ Mainstream LLM KV-Caches require an identical contiguous prefix starting from th
 
 ### 4.2 Fixed Native Tools and Progressive Discovery
 
-On the first assembly of a session, `Context` freezes `system_prompt`, sorted/deduplicated native `tools`, and the hosted search toggle into `SessionPrompt.prefix`. The key includes platform, contract version, main/sub-session role, model and tool capabilities, Profile ID, system instructions, tool filter, and search binding. Unrelated config revisions, extension counts, skill directories, history masking, and compaction do not trigger a rebuild.
+On the first assembly of a session, `Context` freezes `system_prompt`, sorted/deduplicated native `tools`, and the hosted search toggle into `SessionPrompt.prefix`. The key includes platform, contract version, sub-session flag, session role, hybrid `hand` flag, model and tool capabilities, Profile ID, system instructions, tool filter, and search binding. Unrelated config revisions, extension counts, skill directories, history masking, and compaction do not trigger a rebuild.
 
-- On Linux, macOS, and Windows, tool-calling models always keep `files` and `shell`. `edit`, `delegate_task`, skill, and search entry points are selected by permissions, session role, and model capabilities. `InternalOnly` is always hidden.
+- On Linux, macOS, and Windows, tool-calling models always keep `files` and `shell`. `edit`, delegation (`delegate_task` in standard sessions; `delegate_eye` / `delegate_hand` in hybrid `Brain` sessions), skill, and search entry points are selected by permissions, session role, and model capabilities. `InternalOnly` is always hidden.
+- **Role-based tool exposure**: `Standard` sessions may see `delegate_task`; `Brain` sessions see `delegate_eye` (and `delegate_hand` when hybrid `hand` is configured), while `delegate_task` stays accepted as an alias of `delegate_eye` in allowlists; `Eye` sub-sessions are read-only and hide `edit`, all delegation tools, and `mcp__*` extensions; `Hand` sub-sessions may edit files and use non-main-session extensions including `mcp__*`, with all delegation tools hidden.
+- **Hybrid hints**: `Brain` sessions append a delegation hint to the `files`, `edit`, and `shell` descriptions and pick the system-prompt guidance from the delegation tools the profile actually exposes (eye + hand, eye only, or hand only).
 - `discover_tools` and `invoke_tool` are provided as a native pair according to permissions. Extension tools are uniformly discovered and invoked through these two entry points. `ModelInput.extensions` is used only by `Orchestrator` for validation and is omitted from model requests.
 - Successful discovery results carry full schemas inline. Registry additions, updates, and removals are appended as ordered metadata records after the current complete step. When a loaded tool updates, a new definition is appended; once revoked, routing stops immediately. Repeated discovery of the same version returns only the loaded names.
 - `SessionSavePrompt` persists snapshots on first assembly and state changes; compaction cannot start until the write succeeds. Masking skips protected results. Compaction merges only updates within the compacted range and restores the latest definition of each valid tool by name after the summary. Uncovered discoveries keep their original calls and results to avoid duplicate or orphaned tool messages.
@@ -230,10 +234,12 @@ flowchart TD
 
 ### 4.4 `SubAgent` Branch Folding and State/Rule Rehydration
 
-1. **Single-Level Read-Only `SubAgent` Branch Folding (Context Folding)**:
-   - `Context` identifies the session role via `SessionMeta.parent_session_id` and strictly enforces **single-level, non-nested, read-only research SubAgents**:
-     - **Main Session (`None`)**: Injects `delegate_task` when allowed by `tool_allowlist` and guides the model in the system prompt—when facing broad multi-file investigation, parallel independent research, or high-noise retrieval subtasks, delegate **self-contained complete task instructions** (specifying target paths, constraints, and expected output format) to read-only child runs via `delegate_task` (supporting per-step concurrency), keeping only structured conclusions in the main session;
-   - **Child Session (`Some(...)`)**: Acts as a focused temporary read-only research branch whose prompt restricts `shell` to read-only commands, **hides `delegate_task` and `edit`**, skips main-session branching guidance, assembles lightweight context directly around the assigned task instruction, and returns a concise conclusion to the parent session upon completion.
+1. **Single-Level Sub-Agent Branch Folding and Hybrid Roles (Context Folding)**:
+   - `Context` derives the effective role from `SessionMeta.parent_session_id` and `ContextAssemble.role`: a child session is `Eye` (read-only research) or `Hand` (writable execution); a root session is `Brain` in hybrid mode and `Standard` otherwise. Sub-agents are always single-level and non-nested:
+     - **Main Session (`Standard`)**: Injects `delegate_task` when allowed by `tool_allowlist` and guides the model in the system prompt—when facing broad multi-file investigation, parallel independent research, or high-noise retrieval subtasks, delegate **self-contained complete task instructions** (specifying target paths, constraints, and expected output format) to read-only child runs via `delegate_task` (supporting per-step concurrency), keeping only structured conclusions in the main session;
+     - **Hybrid Brain (`Brain`)**: Exposes `delegate_eye` (read-only research, spawned in parallel) and, when `hand` is configured and allowed, `delegate_hand` (writable execution, serial). Prompt guidance frames the session as planner/orchestrator/reviewer and only mentions the delegation tools that are actually exposed;
+   - **Eye Child (`parent_session_id` set, `role = Eye`)**: Acts as a focused temporary read-only research branch whose prompt restricts `shell` to read-only commands, **hides `edit`, all delegation tools, and `mcp__*`**, skips main-session branching guidance, assembles lightweight context directly around the assigned task instruction, and returns a concise evidence-backed conclusion (paths, line ranges, symbols, `[version=...]` tags) to the parent session upon completion;
+   - **Hand Child (`parent_session_id` set, `role = Hand`)**: A focused temporary execution branch with `files`, `edit`, `shell`, and non-main-session extensions including `mcp__*`; **all delegation tools stay hidden**. Its prompt requires staying inside the delegated scope, running the requested verification, and reporting changed files, summary, verification output, and blockers.
 2. **Post-Compaction Restoration**: When compaction covers the current turn's user request, the goal is restored from `WorkingState.goal`. Skills and tool definitions not covered by compaction are restored at their original positions. Normal tool loops conclude with actual results without appending temporary progress cards.
 
 ---

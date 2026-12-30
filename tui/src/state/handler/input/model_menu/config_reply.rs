@@ -281,6 +281,7 @@ mod tests {
                 presets: Arc::new(ModelPresets::default()),
                 sync_status: PresetSyncStatus::default(),
                 policy_mode: Some(PolicyMode::WorkspaceAuto),
+                hybrid: vela_protocol::contracts::config::HybridSummary::default(),
                 revision,
                 providers: self.providers.clone(),
                 models: self.models.clone(),

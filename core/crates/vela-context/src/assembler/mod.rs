@@ -542,6 +542,8 @@ mod tests {
             last_usage: None,
             last_usage_seq: None,
             is_final_step,
+            role: vela_protocol::SessionRole::Standard,
+            has_hand: false,
             cancellation: CancellationToken::new(),
         }
     }
@@ -563,7 +565,8 @@ mod tests {
             let selected = select_tools(&ToolSelectionParams {
                 all_tools: &metadata.tools,
                 allowlist: &filter,
-                is_sub_session: false,
+                role: vela_protocol::SessionRole::Standard,
+                has_hand: false,
                 capabilities: &metadata.models[0].capabilities,
             });
             let has = |name| selected.schemas.iter().any(|s| s.name == name);
@@ -582,7 +585,12 @@ mod tests {
             select_tools(&ToolSelectionParams {
                 all_tools: &metadata.tools,
                 allowlist: &allowlist,
-                is_sub_session: parent.is_some(),
+                role: if parent.is_some() {
+                    vela_protocol::SessionRole::Eye
+                } else {
+                    vela_protocol::SessionRole::Standard
+                },
+                has_hand: false,
                 capabilities: &caps,
             })
         };
@@ -781,7 +789,8 @@ mod tests {
             select_tools(&ToolSelectionParams {
                 all_tools: &metadata.tools,
                 allowlist: &ToolFilter::All,
-                is_sub_session: false,
+                role: vela_protocol::SessionRole::Standard,
+                has_hand: false,
                 capabilities: &metadata.models[0].capabilities,
             })
             .schemas

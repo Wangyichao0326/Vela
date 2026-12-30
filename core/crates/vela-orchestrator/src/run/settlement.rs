@@ -117,7 +117,7 @@ pub(crate) const fn phase_requires_cancel_commit(phase: &StepPhase) -> bool {
 }
 
 fn cancelled_slot_result(call: &ToolCall) -> ToolResult {
-    let err = if call.name == crate::run::subagent::DELEGATE_TASK_TOOL_NAME {
+    let err = if vela_protocol::contracts::tool::is_delegate_tool(&call.name) {
         ModelFacingError::tool_cancelled("sub-agent cancelled before completion")
     } else {
         ModelFacingError::tool_cancelled("tool execution cancelled before running")

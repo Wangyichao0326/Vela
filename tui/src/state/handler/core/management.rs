@@ -373,6 +373,7 @@ mod tests {
         routes.supported_protocols.push(Messages);
         let snapshot = |revision, protocol| ConfiguredModels {
             revision: 42,
+            hybrid: vela_protocol::contracts::config::HybridSummary::default(),
             sync_status: PresetSyncStatus {
                 revision,
                 ..Default::default()

@@ -8,7 +8,10 @@ use vela_protocol::contracts::config::ConfigReloadError;
 
 use crate::files::{GlobalFiles, Source, read};
 use crate::loader::{ConfigLoader, DEFAULT_CORE_TOML};
-use crate::pipeline::{raw::RawCoreConfig, reload_err};
+use crate::pipeline::{
+    raw::{RawCoreConfig, RawHybridConfig},
+    reload_err,
+};
 use crate::saved::{SavedState, Selection};
 use crate::state::ConfigState;
 
@@ -16,6 +19,7 @@ pub(super) struct Documents {
     pub core: DocumentMut,
     pub providers: DocumentMut,
     pub configured: RawCoreConfig,
+    pub configured_hybrid: Option<RawHybridConfig>,
     pub saved: SavedState,
 }
 
@@ -45,6 +49,10 @@ impl Documents {
         self.saved.selection = Some(Selection {
             configured_profile: self.configured.default_profile.clone(),
             configured_model: self.configured.default_model.clone(),
+            configured_brain: self
+                .configured_hybrid
+                .as_ref()
+                .and_then(|h| h.brain.clone()),
             profile,
             model,
         });
@@ -53,6 +61,7 @@ impl Documents {
     fn open(
         files: &GlobalFiles,
         configured: RawCoreConfig,
+        configured_hybrid: Option<RawHybridConfig>,
         saved: SavedState,
     ) -> Result<Self, ConfigReloadError> {
         let document = |source: &Source| {
@@ -67,6 +76,7 @@ impl Documents {
             core: document(&files.core)?,
             providers: document(&files.providers)?,
             configured,
+            configured_hybrid,
             saved,
         })
     }
@@ -127,7 +137,12 @@ pub(super) fn apply_transaction(
     let files = GlobalFiles::open(path, required)?;
     let global = files.decode()?;
     let before = loader.load_with_global(global.merged)?;
-    let mut docs = Documents::open(&files, global.configured, global.saved.clone())?;
+    let mut docs = Documents::open(
+        &files,
+        global.configured,
+        global.configured_hybrid,
+        global.saved.clone(),
+    )?;
     edit(&mut docs, &before)?;
     let next = docs.render(&files, &global.saved)?;
     let candidate = loader.load_with_global(next.decode()?.merged)?;

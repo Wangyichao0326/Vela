@@ -2,12 +2,13 @@
 
 use std::time::Instant;
 
+use vela_protocol::contracts::config::HybridSnapshot;
 use vela_protocol::contracts::context::WorkingState;
 use vela_protocol::contracts::filesystem::WorkspaceRoots;
 use vela_protocol::contracts::session::HistoryEntry;
 use vela_protocol::{
     CancelReason, CancellationToken, FinishReason, ParentRunId, PolicyMode, ProfileSnapshot, RunId,
-    RunOutcome, SessionId, StepIndex, SystemError, TokenUsage, TraceContext,
+    RunOutcome, SessionId, SessionRole, StepIndex, SystemError, TokenUsage, TraceContext,
 };
 
 use crate::run::phase::StepPhase;
@@ -35,6 +36,8 @@ pub(crate) struct RunState {
     pub(crate) root_session_id: SessionId,
     pub(crate) parent_run_id: Option<ParentRunId>,
     pub(crate) parent_link: Option<(RunId, usize)>,
+    pub(crate) role: SessionRole,
+    pub(crate) hybrid: HybridSnapshot,
     pub(crate) profile: ProfileSnapshot,
     pub(crate) policy_mode: PolicyMode,
     pub(crate) policy_mode_limit: Option<PolicyMode>,
@@ -89,6 +92,10 @@ impl RunState {
 
     pub(crate) const fn is_settling(&self) -> bool {
         self.terminal_intent.is_some()
+    }
+
+    pub(crate) fn has_hand(&self) -> bool {
+        self.role == SessionRole::Brain && self.hybrid.has_hand()
     }
 
     pub(crate) fn build_outcome(&self) -> Option<RunOutcome> {

@@ -5,8 +5,8 @@ use std::collections::{HashMap, VecDeque};
 use vela_protocol::contracts::orchestrator::StepPhaseSummary;
 use vela_protocol::contracts::policy::ToolCallVerdict;
 use vela_protocol::{
-    ConversationMessage, ModelFacingError, RunId, SessionId, StepRecord, StepStatus, TokenUsage,
-    ToolCall, ToolResult,
+    ConversationMessage, ModelFacingError, RunId, SessionId, SessionRole, StepRecord, StepStatus,
+    TokenUsage, ToolCall, ToolResult,
 };
 
 /// Composite tools get their own mandatory policy round after compilation.
@@ -14,6 +14,10 @@ use vela_protocol::{
 pub(crate) enum ToolRoute {
     Ordinary(ToolCallVerdict),
     Filesystem,
+    /// Serial writable delegation: occupies `in_flight_normal`, so it never overlaps another
+    /// serial tool or another `hand` call, but it may overlap in-flight `Eye` children of the
+    /// same step (file version tags keep their edits consistent).
+    Hand,
 }
 
 /// Queued ordinary tool entry awaiting serial dispatch through `Tool`.
@@ -37,10 +41,23 @@ pub(crate) enum ChildTaskState {
     Spawning {
         slot_idx: usize,
         task: String,
+        role: SessionRole,
         child_session_id: Option<SessionId>,
     },
     /// Child run is active in `ActiveRuns` and will notify parent directly on settlement.
-    Running,
+    Running { role: SessionRole },
+}
+
+impl ChildTaskState {
+    pub(crate) const fn role(&self) -> SessionRole {
+        match self {
+            Self::Spawning { role, .. } | Self::Running { role } => *role,
+        }
+    }
+
+    pub(crate) const fn is_hand(&self) -> bool {
+        matches!(self.role(), SessionRole::Hand)
+    }
 }
 
 /// In-flight state while executing ordinary tools and/or parallel single-level sub-agents.

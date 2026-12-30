@@ -112,6 +112,8 @@ pub enum ConfigSection {
     Gateway,
     /// External extension and MCP declarations.
     Extensions,
+    /// Hybrid multi-model delegation routing (`brain` / `eye` / `hand`).
+    Hybrid,
 }
 
 /// Reply returned when a hot reload succeeds.
@@ -200,6 +202,66 @@ pub struct ConfigGetProviders;
 
 impl Command for ConfigGetProviders {
     type Reply = Result<ProviderSnapshot, SystemError>;
+}
+
+/// Resolved internal route and saved reasoning preference for a hybrid delegation role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HybridRoleRoute {
+    /// Internal model route (`"model:provider"`).
+    pub model_id: String,
+    /// Reasoning effort preference inherited from the target model's saved settings.
+    pub thinking_effort: Option<ThinkingEffort>,
+}
+
+impl HybridRoleRoute {
+    /// Returns the user-facing `"provider/model"` form of [`Self::model_id`].
+    #[must_use]
+    pub fn display_route(&self) -> String {
+        match self.model_id.rsplit_once(':') {
+            Some((model, provider)) => format!("{provider}/{model}"),
+            None => self.model_id.clone(),
+        }
+    }
+}
+
+/// Active hybrid multi-model routing snapshot.
+///
+/// Hybrid mode activates implicitly whenever `eye` or `hand` is configured (no separate toggle).
+/// When `eye` is omitted while `hand` is set, `eye` reuses `hand`'s model under a read-only shell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HybridSnapshot {
+    /// Active configuration revision.
+    pub revision: u64,
+    /// Optional explicit `[hybrid].brain` route (`"model:provider"`).
+    pub brain: Option<HybridRoleRoute>,
+    /// Effective read-only research model (`delegate_eye` / `delegate_task`).
+    pub eye: Option<HybridRoleRoute>,
+    /// Configured writable execution model (`delegate_hand`).
+    pub hand: Option<HybridRoleRoute>,
+    /// `true` when `eye` was implicitly populated from `hand`.
+    pub eye_reuses_hand: bool,
+}
+
+impl HybridSnapshot {
+    /// Returns `true` when hybrid delegation is active (either `eye` or `hand` is configured).
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.eye.is_some() || self.hand.is_some()
+    }
+
+    /// Returns `true` when `delegate_hand` is available.
+    #[must_use]
+    pub const fn has_hand(&self) -> bool {
+        self.hand.is_some()
+    }
+}
+
+/// Retrieves the latest resolved hybrid delegation routing snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ConfigGetHybrid;
+
+impl Command for ConfigGetHybrid {
+    type Reply = Result<HybridSnapshot, SystemError>;
 }
 
 /// Lists all available profile summaries without sensitive credentials.

@@ -26,6 +26,7 @@
 | 重读本地配置与预设缓存 | `ConfigReload` | `ConfigReloadReply` |
 | 读取推理所需的供应商配置 | `ConfigGetProviders` | `ProviderSnapshot` |
 | 原子编辑用户模型配置 | `ConfigEditModels` | `ConfiguredModels` |
+| 读取解析后的混合委派路由（`brain` / `eye` / `hand`） | `ConfigGetHybrid` | `HybridSnapshot` |
 | 查看推理网关当前可路由的模型 | `ModelList` | `Vec<ModelDescriptor>` |
 
 领域类型按用途命名。模板使用 `Preset`，实际实例配置使用 `Config`，同一版本的只读视图可用 `Snapshot`，路由描述使用 `Descriptor`。`ConfiguredModels.revision` 标识运行配置，`presets.revision` 标识模板内容，`sync_status.revision` 用于识别过期的状态通知。三者分别比较。
@@ -204,7 +205,12 @@ ToolResult
 └── outcome: ToolOutcome
 ```
 
-> 普通工具调用在单步内按 `tool_calls` 顺序通过 `Tool` **串行执行**；针对 `Orchestrator` 原生接管的单层 `SubAgent` 委托调用，同一步内出现的多个子任务可由 `Orchestrator` 直接**并行派生**子 Run 执行，再按原始 `tool_calls` 顺序填回 `StepRecord.tool_results`。
+> 普通工具调用在单步内按 `tool_calls` 顺序通过 `Tool` **串行执行**；由 `Orchestrator` 原生接管的委派调用按角色分流：只读的 `delegate_eye`（旧名 `delegate_task`）可**并行派生**子 Run，可写的 `delegate_hand` 留在串行队列中。结果始终按原始 `tool_calls` 顺序填回 `StepRecord.tool_results`。
+
+```text
+SessionRole = Standard | Brain | Eye | Hand   // Run 级编排角色，缺省为 Standard
+// Standard: 单模型根 Run；Brain: 混合模式根 Run；Eye: 只读子 Run；Hand: 可写子 Run
+```
 
 ### 5.3 Step 原子提交单元
 

@@ -635,7 +635,9 @@ impl ToolRegistry {
             "files"
                 | "edit"
                 | vela_protocol::contracts::tool::INVOKE_TOOL
-                | "delegate_task"
+                | vela_protocol::contracts::tool::DELEGATE_TASK
+                | vela_protocol::contracts::tool::DELEGATE_EYE
+                | vela_protocol::contracts::tool::DELEGATE_HAND
                 | "activate_skill"
                 | "discover_skills"
                 | vela_protocol::contracts::tool::READ_SKILL_PAGE

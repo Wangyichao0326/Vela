@@ -26,6 +26,7 @@ Commands use `<HandlerModule><Verb><Object>`. Reading a snapshot uses `Get`, lis
 | Reload local config and preset cache | `ConfigReload` | `ConfigReloadReply` |
 | Read provider config required for inference | `ConfigGetProviders` | `ProviderSnapshot` |
 | Atomically edit user model configuration | `ConfigEditModels` | `ConfiguredModels` |
+| Read resolved hybrid delegation routing (`brain` / `eye` / `hand`) | `ConfigGetHybrid` | `HybridSnapshot` |
 | List models currently routable by the inference gateway | `ModelList` | `Vec<ModelDescriptor>` |
 
 Domain types are named by purpose: templates use `Preset`, concrete instance configurations use `Config`, read-only views of a consistent version use `Snapshot`, and routing metadata uses `Descriptor`. `ConfiguredModels.revision` identifies runtime config, `presets.revision` identifies template content, and `sync_status.revision` detects stale status notifications—the three are compared independently.
@@ -204,7 +205,12 @@ ToolResult
 └── outcome: ToolOutcome
 ```
 
-> Regular tool calls within a single step are **executed sequentially** through `Tool` in `tool_calls` order. For single-layer `SubAgent` delegation calls handled natively by `Orchestrator`, multiple child tasks in the same step may be **spawned in parallel** as child Runs by `Orchestrator` and then written back into `StepRecord.tool_results` in the original `tool_calls` order.
+> Regular tool calls within a single step are **executed sequentially** through `Tool` in `tool_calls` order. Built-in delegation calls handled natively by `Orchestrator` are split by role: read-only `delegate_eye` (or its legacy alias `delegate_task`) calls may be **spawned in parallel** as child Runs, while writable `delegate_hand` calls stay in the serial queue. Results are always written back into `StepRecord.tool_results` in the original `tool_calls` order.
+
+```text
+SessionRole = Standard | Brain | Eye | Hand   // Run-level orchestration role; defaults to Standard
+// Standard: single-model root Run; Brain: hybrid root Run; Eye: read-only child Run; Hand: writable child Run
+```
 
 ### 5.3 Step Atomic Commit Unit
 

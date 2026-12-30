@@ -65,17 +65,17 @@ Run `vela --show-paths` to inspect actual paths for all files. Only user global 
 
 | File | Contents | How Written |
 |---|---|---|
-| `core.toml` | `[core]`, personal `[profiles.*]`, policy rules, search, tools, session, and `[models]` auto-update options | Edited manually or updated via `/policy` for global policy mode. When deleting a provider or adding a same-named model, Vela updates affected model references as needed |
+| `core.toml` | `[core]`, personal `[profiles.*]`, policy rules, search, hybrid delegation routing (`[hybrid]`), tools, session, and `[models]` auto-update options | Edited manually or updated via `/policy` for global policy mode. When deleting a provider or adding a same-named model, Vela updates affected model references as needed |
 | `providers.toml` | `[providers.<instance>]`, including enabled models and credential sources | Edited manually or managed via `/provider` |
 | `presets.toml` | `[[models.presets]]` candidate presets | Created manually only when customizing the candidate catalog; cannot set secrets |
-| `state.toml` | Last selected model, per-model thinking effort, Vela-generated Profiles and their routes | Maintained automatically by Vela; never stores provider secrets |
+| `state.toml` | Last selected model, per-model thinking effort, hybrid role overrides, Vela-generated Profiles and their routes | Maintained automatically by Vela; never stores provider secrets |
 | `cache/models.dev.json` or `cache/providers-*.json` | Remote metadata, check timestamps, and optional signed presets | Auto-updated or manually refreshed |
 
 The main file specified by `--core-config` or `VELA_CORE_CONFIG` must exist. When named `core.toml`, companion files use the same-directory paths in the table above. Custom filenames preserve the full prefix—for example, `work.toml` maps to `work.toml.providers.toml`, `work.toml.presets.toml`, and `work.toml.state.toml`. Companion files are all optional. `--ignore-config` skips these TOML files at startup.
 
 Global policy mode is saved only in `[core]` of `core.toml`. Switching mode via `/policy` updates `policy_mode` directly; re-selecting the already saved value does not write the file. If no global mode is set, each Profile's policy mode is used.
 
-Model selection persists across restarts. After manually changing `core.default_model` or `core.default_profile`, previously saved model selections based on other defaults no longer apply. Project config, env vars, and CLI flags still merge by layer as before. Removing `state.toml` and restarting resets model selection, thinking effort, and auto-generated Profiles while keeping the global policy mode unchanged.
+Model selection persists across restarts. After manually changing `core.default_model` or `core.default_profile`, previously saved model selections based on other defaults no longer apply. Project config, env vars, and CLI flags still merge by layer as before. Removing `state.toml` and restarting resets model selection, thinking effort, and auto-generated Profiles while keeping the global policy mode unchanged. Saved hybrid role overrides follow the same baseline rule: each records the `[hybrid]` entry in `core.toml` it was made against, so changing or removing that entry drops the override.
 
 Each file accepts only the sections listed in the table above. Run `vela --check-config` to validate fields and file locations. When validation fails, Vela does not modify any files.
 
@@ -85,7 +85,7 @@ Each file accepts only the sections listed in the table above. Run `vela --check
 
 To prevent a malicious `.vela/core.toml` in a third-party repo from escalating privileges or stealing credentials, merging Layer 3 enforces three mandatory rules—**any violation immediately fails config validation with an error (including the field path) rather than being silently ignored**:
 
-1. **Providers, Global Policy, and Extensions Are User-Managed**: Project config is forbidden from defining `[providers]` (belongs solely to user global `providers.toml`), `[models]`, `[web_search]`, `core.policy_mode`, `extensions.skill_dirs`, and `extensions.mcp_servers`. It may select an existing model via `core.default_model`.
+1. **Providers, Global Policy, and Extensions Are User-Managed**: Project config is forbidden from defining `[providers]` (belongs solely to user global `providers.toml`), `[models]`, `[web_search]`, `[hybrid]`, `core.policy_mode`, `extensions.skill_dirs`, and `extensions.mcp_servers`. It may select an existing model via `core.default_model`.
 2. **`PolicyMode` Can Only Tighten, Never Relax**:
    - Strictness order: `Interactive` (strictest) > `WorkspaceAuto` > `FullAuto` (most permissive).
    - If project config specifies a `PolicyMode` for a Profile (or global default) that is more permissive than the effective user-global value (e.g. global is `Interactive`, project sets `FullAuto`), validation rejects it.
@@ -159,6 +159,7 @@ ConfigState
 ├── session: SessionConfig                     // Used by Session (storage backend type, directory path, etc.)
 ├── gateway: GatewayConfig                     // Used by Gateway (listen address, max frame size, etc.)
 ├── web_search: WebSearchConfig                // Used by Tool/Model (hosted/tool search mode and routing)
+├── hybrid: HybridSnapshot                     // Used by Orchestrator (resolved brain/eye/hand routes and per-role thinking effort)
 └── extensions: ExtensionsConfig               // Skill dirs (skill_dirs), MCP server declarations, and tool timeout (default 30_000ms / max 7_200_000ms)
 ```
 
@@ -313,6 +314,29 @@ In `tool` mode, `model` is optional: omit it to follow the active session's mode
 
 Each tool invocation sends the query to the search model, incurring a separate model request and cost. Under default policy, `Interactive` and `WorkspaceAuto` prompt for confirmation, while `FullAuto` executes automatically. Explicit allow or deny rules can be set via `tool:web_search`. When switching back to `hosted` or `off`, only the `mode` field needs to be kept.
 
+#### Hybrid Multi-Model Delegation
+
+`[hybrid]` lives in user global `core.toml`; project config defining it fails validation. Hybrid mode has no separate toggle—it activates as soon as `eye` or `hand` is set:
+
+```toml
+# core.toml
+[hybrid]
+brain = "work/gpt-6.3-astra"    # optional main-session model
+hand = "work/gpt-6.3-astra"     # optional writable execution delegate (delegate_hand)
+# eye = "cloud/deepseek-flash"  # optional read-only research delegate (delegate_eye)
+```
+
+| Field | Role | Notes |
+|---|---|---|
+| `brain` | Main session model (`Brain`) | Optional. Outranks `core.default_model` unless the default model was chosen explicitly by a higher-priority source: CLI `--model`, the saved picker selection, or a workspace `.vela/core.toml` `core.default_model` |
+| `eye` | Read-only research delegate (`delegate_eye`) | Omit it while `hand` is set to reuse the `hand` model under a read-only shell (`eye_reuses_hand`) |
+| `hand` | Writable execution delegate (`delegate_hand`) | Runs one at a time in call order relative to the parent's own serial tools; may overlap parallel `eye` children (see [orchestrator.md](orchestrator.md)) |
+
+- Values are `provider/model` and must resolve to a configured model with `tool_calling = true`; an invalid or missing route fails validation with the offending field path (`hybrid.brain`, `hybrid.eye`, or `hybrid.hand`).
+- A role inherits the reasoning effort saved for its target model in `state.toml` `[thinking_efforts]`.
+- Role overrides saved from the model menu (`ModelConfigEdit::SetDelegateRole`) live in `state.toml` and record the `core.toml` baseline they were made against. Editing that baseline, clearing a role, or removing the provider either drops or rebinds the override; an override pointing at a model that no longer exists falls back to the `core.toml` value. Assigning the route that `core.toml` already declares writes no override.
+- `ConfigState.hybrid` holds the resolved routes (`HybridSnapshot`); `ConfigGetHybrid` and `ConfiguredModels.hybrid` expose the same information as non-sensitive `provider/model` strings.
+
 #### Custom Candidate Presets
 
 `[[models.presets]]` added in `presets.toml` affects only candidates when adding models. Matched by provider ID and exact model ID, user fields take precedence over remote metadata and built-in values. Arrays replace wholesale, and `hidden = true` hides the entry. Changing the protocol policy stops inheriting the built-in model list and resolves remote candidates under the new local policy.
@@ -457,7 +481,7 @@ ConfigGetProviders (Command)
 
 `ConfigGetModels` returns `ConfiguredModels` without credentials, including provider instances, preset associations, model routes, Profiles, global policy mode, candidate presets, and sync status. The TUI subscribes to `VelaCore::watch_preset_changes()` for change signals and reads data uniformly via this command.
 
-`ConfigEditModels` carries `ConfiguredModels.revision` and `ModelConfigEdit`. When only toggling the global policy mode, an already-open model menu can still save. If providers, Profiles, or the default Profile changed, Config rejects edits based on the stale revision; the TUI auto-refreshes the model list and waits for user confirmation before resubmitting. When adding preset models, `AddPresetModels` also carries the preset content revision and selected model IDs. Config checks the revision, resolves specs, validates the full candidate config, and checks whether disk files changed. Only modified files are replaced, each atomically via a same-directory temporary file. If a multi-file save fails mid-way, Config attempts to roll back already-replaced files that were not modified by another process. On success, it returns the updated model view.
+`ConfigEditModels` carries `ConfiguredModels.revision` and `ModelConfigEdit`. When only toggling the global policy mode, an already-open model menu can still save. If providers, Profiles, or the default Profile changed, Config rejects edits based on the stale revision; the TUI auto-refreshes the model list and waits for user confirmation before resubmitting. `SetDelegateRole` assigns or clears a hybrid role (`eye` / `hand`) and rejects models without tool calling. When adding preset models, `AddPresetModels` also carries the preset content revision and selected model IDs. Config checks the revision, resolves specs, validates the full candidate config, and checks whether disk files changed. Only modified files are replaced, each atomically via a same-directory temporary file. If a multi-file save fails mid-way, Config attempts to roll back already-replaced files that were not modified by another process. On success, it returns the updated model view.
 
 `ConfigRefreshPresets` immediately checks the network and returns `PresetSyncStatus`. `ConfigReload` re-reads local config and caches. `ModelPresets.revision` increments only when candidate preset content changes; when only candidates or check status change, the runtime config revision stays unchanged. If an enabled model's capabilities, protocol, or URL change, the runtime config revision increments and `ConfigUpdated` is broadcast.
 
@@ -487,7 +511,7 @@ ConfigReload (Command)
 
 #### Section Read-Only Pulls and Runtime Policy Switching
 
-- **Section Read-Only Pulls**: `ConfigGetPolicyRules`, `ConfigGetContextConfig`, `ConfigGetSkillDirs`, and `ConfigGetMcpServers` allow `Policy`, `Context`, `Skill`, and `MCP` respectively to pull their required section snapshots on demand when receiving `ConfigUpdated` or detecting a stale `config_revision`, without coupling to one another.
+- **Section Read-Only Pulls**: `ConfigGetPolicyRules`, `ConfigGetContextConfig`, `ConfigGetHybrid`, `ConfigGetSkillDirs`, and `ConfigGetMcpServers` allow `Policy`, `Context`, `Orchestrator`, `Skill`, and `MCP` respectively to pull their required section snapshots on demand when receiving `ConfigUpdated` or detecting a stale `config_revision`, without coupling to one another. `ConfigGetHybrid` returns the `HybridSnapshot` used to assign `Brain` / `Eye` / `Hand` roles when a new `Run` starts.
 - **`ConfigSetPolicyMode`**: Initiated by the control plane / orchestrator to hot-update user-level `core.policy_mode` and broadcast `GlobalPolicyMode`.
 
 #### Control-Plane Message Handling
@@ -504,7 +528,7 @@ ConfigReload (Command)
 | **`GlobalPolicyMode`** | `mode: Option<PolicyMode>` | Broadcast when `core.policy_mode` changes via config reload or runtime switch |
 
 `ConfigSection` covers:
-`Core` | `Providers` | `Profiles` | `Policy` | `Context` | `Gateway` | `Extensions`
+`Core` | `Providers` | `Profiles` | `Policy` | `Context` | `Gateway` | `Extensions` | `Hybrid`
 
 > **Hot-Reload Semantic Boundary & `revision` Self-Healing Reconciliation**: In-flight `Run`s keep the `ProfileSnapshot` acquired at start unchanged per [architecture.md](../architecture.md#L199); newly started `Run`s immediately use the latest config. In addition to subscribing to `ConfigUpdated`, `Model`, `Policy`, and `Context` compare the `config_revision` carried on `ProfileSnapshot` when receiving a new `Run` command—if their locally cached `revision` lags (even if a prior `ConfigUpdated` event was lost), they immediately trigger an on-demand pull to converge to the latest version.
 
@@ -522,7 +546,8 @@ Before `BusRuntime` is built at process startup (or as the first assembly step),
    - `core.default_profile` must exist in `profiles`;
    - Each `Profile`'s `model_id` (if suffixed with `:provider_name`) must refer to a Provider and model defined in `providers`, catching typos at startup rather than at chat time;
    - If a `Profile` explicitly sets `model_options.thinking_effort`, the target model must support thinking, and when `supported_efforts` is non-empty it must include that level (`off` always requires explicit inclusion in the list);
-   - Any `Profile` specifying `system_prompt_file` must successfully read valid UTF-8 text.
+   - Any `Profile` specifying `system_prompt_file` must successfully read valid UTF-8 text;
+   - Each `[hybrid]` route (`brain` / `eye` / `hand`) must resolve to a configured model with `tool_calling = true`. `brain` alone only redirects the default model; hybrid delegation activates when `eye` or `hand` is set.
 4. **Initial Snapshot Injection**: Injects the validated initial config directly into constructors of `Model`, `Policy`, `Session`, `Gateway`, etc., ensuring the system starts in a consistent state.
 
 ### 6.2 `ProfileId` Resolution and Default Fallback Rules

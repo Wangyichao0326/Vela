@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use vela_protocol::contracts::config::{
-    ConfigSection, ConfiguredModels, ContextConfig, GlobalPolicyMode, ModelPresets, ModelSpec,
-    PolicyStaticConfig, ProfileSummary, ProviderConfig, ProviderSnapshot, ProviderSummary,
+    ConfigSection, ConfiguredModels, ContextConfig, GlobalPolicyMode, HybridSnapshot,
+    HybridSummary, ModelPresets, ModelSpec, PolicyStaticConfig, ProfileSummary, ProviderConfig,
+    ProviderSnapshot, ProviderSummary,
 };
 use vela_protocol::contracts::model::ModelDescriptor;
 use vela_protocol::{
@@ -205,6 +206,8 @@ pub struct ConfigState {
     pub revision: u64,
     /// Core runtime settings.
     pub core: CoreConfig,
+    /// Resolved hybrid multi-model delegation routing (`brain` / `eye` / `hand`).
+    pub hybrid: HybridSnapshot,
     /// Global search routing, never controlled by a workspace.
     pub web_search: vela_protocol::contracts::config::WebSearchConfig,
     /// Provider configurations keyed by provider name (includes `SecretString` credentials).
@@ -235,6 +238,10 @@ impl Default for ConfigState {
         Self {
             revision: 1,
             core: CoreConfig::default(),
+            hybrid: HybridSnapshot {
+                revision: 1,
+                ..HybridSnapshot::default()
+            },
             web_search: vela_protocol::contracts::config::WebSearchConfig::default(),
             providers: HashMap::new(),
             profiles,
@@ -259,11 +266,12 @@ impl Default for ConfigState {
 }
 
 impl ConfigState {
-    /// Sets the active revision consistently across `self`, `policy`, and `context`.
+    /// Sets the active revision consistently across `self`, `policy`, `context`, and `hybrid`.
     pub fn set_revision(&mut self, revision: u64) {
         self.revision = revision;
         self.policy.revision = revision;
         self.context.revision = revision;
+        self.hybrid.revision = revision;
     }
 
     /// Resolves `profile_id` (falling back to `core.default_profile` only when `None`) into a
@@ -360,6 +368,7 @@ impl ConfigState {
             sync_status,
             revision: self.revision,
             policy_mode: self.core.policy_mode,
+            hybrid: self.hybrid_summary(),
             providers: entries
                 .into_iter()
                 .map(|(name, provider)| {
@@ -388,6 +397,22 @@ impl ConfigState {
         GlobalPolicyMode {
             revision: self.revision,
             policy_mode: self.core.policy_mode,
+        }
+    }
+
+    /// Builds a display-formatted (`provider/model`) summary of hybrid delegation roles.
+    #[must_use]
+    pub fn hybrid_summary(&self) -> HybridSummary {
+        let fmt = |route: &Option<vela_protocol::contracts::config::HybridRoleRoute>| {
+            route
+                .as_ref()
+                .map(vela_protocol::contracts::config::HybridRoleRoute::display_route)
+        };
+        HybridSummary {
+            brain: fmt(&self.hybrid.brain),
+            eye: fmt(&self.hybrid.eye),
+            hand: fmt(&self.hybrid.hand),
+            eye_reuses_hand: self.hybrid.eye_reuses_hand,
         }
     }
 
@@ -425,6 +450,9 @@ impl ConfigState {
         if self.extensions != other.extensions {
             changed.push(ConfigSection::Extensions);
         }
+        if !hybrid_content_eq(&self.hybrid, &other.hybrid) {
+            changed.push(ConfigSection::Hybrid);
+        }
         changed
     }
 
@@ -445,6 +473,13 @@ fn context_content_eq(lhs: &ContextConfig, rhs: &ContextConfig) -> bool {
         && lhs.protected_recent_steps_mask == rhs.protected_recent_steps_mask
         && lhs.protected_recent_steps_compact == rhs.protected_recent_steps_compact
         && lhs.max_cached_sessions == rhs.max_cached_sessions
+}
+
+fn hybrid_content_eq(lhs: &HybridSnapshot, rhs: &HybridSnapshot) -> bool {
+    lhs.brain == rhs.brain
+        && lhs.eye == rhs.eye
+        && lhs.hand == rhs.hand
+        && lhs.eye_reuses_hand == rhs.eye_reuses_hand
 }
 
 pub(crate) fn default_profile_id() -> ProfileId {

@@ -6,7 +6,10 @@ use tracing::{debug, warn};
 use vela_bus::{
     BusHandle, DeliveryLane, DispatchTable, MailboxSender, ModuleContext, ModuleId, ReplyHandle,
 };
-use vela_protocol::contracts::config::{ConfigSetPolicyMode, GlobalPolicyMode};
+use vela_protocol::contracts::config::{
+    ConfigGetHybrid, ConfigSection, ConfigSetPolicyMode, ConfigUpdated, GlobalPolicyMode,
+    HybridSnapshot,
+};
 use vela_protocol::contracts::control::ShutdownSignal;
 use vela_protocol::contracts::orchestrator::{RunCancel, RunCancelAck, SetPolicyMode};
 use vela_protocol::contracts::policy::PolicyUpdateModes;
@@ -36,6 +39,7 @@ pub(super) fn register(
     });
 
     register_policy_mode(bus, module_id, mailbox, table)?;
+    register_hybrid_sync(bus, module_id, mailbox, table);
     table
         .on_reply::<SkillUpdateModes>(bus.registry().reply_opcode::<SkillUpdateModes>(), |_, _| {});
     table.on_reply::<PolicyUpdateModes>(
@@ -54,6 +58,54 @@ pub(super) fn register(
     });
 
     Ok(())
+}
+
+fn register_hybrid_sync(
+    bus: &BusHandle,
+    module_id: &ModuleId,
+    mailbox: &MailboxSender,
+    table: &mut DispatchTable<ModuleContext<OrchestratorServiceState>>,
+) {
+    let op_updated = bus.subscribe_event::<ConfigUpdated>(module_id, mailbox.clone());
+    table.on_event::<ConfigUpdated>(op_updated, |ctx, env| {
+        if env.payload.changed_sections.iter().any(|section| {
+            matches!(
+                section,
+                ConfigSection::Hybrid | ConfigSection::Core | ConfigSection::Providers
+            )
+        }) && ctx
+            .state
+            .hybrid_config_revision
+            .is_none_or(|rev| env.payload.revision > rev)
+            && let Err(error) = ctx.bus.send_command(
+                &ctx.mailbox,
+                Envelope::new(TraceContext::new(), ConfigGetHybrid),
+            )
+        {
+            warn!(%error, "could not refresh hybrid configuration");
+        }
+    });
+    let op_hybrid = bus.registry().reply_opcode::<ConfigGetHybrid>();
+    table.on_reply::<ConfigGetHybrid>(op_hybrid, |ctx, env| match env.payload {
+        Ok(Ok(snapshot)) => apply_hybrid_snapshot(ctx, snapshot),
+        Ok(Err(error)) => warn!(%error, "failed to load updated hybrid configuration"),
+        Err(error) => warn!(%error, "bus error loading updated hybrid configuration"),
+    });
+}
+
+fn apply_hybrid_snapshot(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    snapshot: HybridSnapshot,
+) {
+    if ctx
+        .state
+        .hybrid_config_revision
+        .is_some_and(|rev| rev > snapshot.revision)
+    {
+        return;
+    }
+    ctx.state.hybrid_config_revision = Some(snapshot.revision);
+    ctx.state.config.hybrid = snapshot;
 }
 
 fn register_policy_mode(

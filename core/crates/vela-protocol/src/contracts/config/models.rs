@@ -39,6 +39,28 @@ impl ProviderSummary {
     }
 }
 
+/// Delegated hybrid worker role assignable to a configured model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DelegateRole {
+    /// Read-only research worker (`delegate_eye`).
+    Eye,
+    /// Writable execution worker (`delegate_hand`).
+    Hand,
+}
+
+/// Non-sensitive hybrid role routing summary exposed to pickers/UIs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HybridSummary {
+    /// Configured explicit `[hybrid].brain` route (`"provider/model"`), if any.
+    pub brain: Option<String>,
+    /// Effective `eye` route (`"provider/model"`), including automatic fallback to `hand`.
+    pub eye: Option<String>,
+    /// Configured `hand` route (`"provider/model"`), if any.
+    pub hand: Option<String>,
+    /// `true` when `eye` is automatically reusing `hand`.
+    pub eye_reuses_hand: bool,
+}
+
 /// Credential-free profiles and model routes from one configuration revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfiguredModels {
@@ -48,6 +70,8 @@ pub struct ConfiguredModels {
     pub sync_status: PresetSyncStatus,
     /// User-global permission mode, when configured.
     pub policy_mode: Option<PolicyMode>,
+    /// Resolved hybrid delegation roles (`brain` / `eye` / `hand`).
+    pub hybrid: HybridSummary,
     /// Configuration revision used for all entries.
     pub revision: u64,
     /// Configured instances by name, including those with no models.
@@ -161,6 +185,13 @@ pub enum ModelConfigEdit {
         effort: Option<ThinkingEffort>,
         /// Also switch the persisted default model to this model.
         make_default: bool,
+    },
+    /// Assign or clear a hybrid delegation role (`eye` or `hand`) in `state.toml`.
+    SetDelegateRole {
+        /// Target delegation role.
+        role: DelegateRole,
+        /// `(provider, model)` route to assign, or `None` to clear this role.
+        route: Option<(String, String)>,
     },
 }
 

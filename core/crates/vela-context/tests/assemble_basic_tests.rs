@@ -226,6 +226,8 @@ fn assemble_req(
             last_usage: None,
             last_usage_seq: None,
             is_final_step: false,
+            role: vela_protocol::SessionRole::Standard,
+            has_hand: false,
             cancellation: CancellationToken::new(),
         },
     )
@@ -501,6 +503,8 @@ fn sanitizes_malformed_args_translates_compaction_and_handles_final_step()
                 last_usage: None,
                 last_usage_seq: None,
                 is_final_step: true,
+                role: vela_protocol::SessionRole::Standard,
+                has_hand: false,
                 cancellation: CancellationToken::new(),
             },
         ),

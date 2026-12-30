@@ -16,8 +16,8 @@ pub use auth::{
 };
 pub use models::{
     ConfigEditModels, ConfigGetContextConfig, ConfigGetModels, ConfigGetPolicyRules, ConfigReload,
-    ConfigSetPolicyMode, ConfigUpdated, ConfiguredModels, CustomModel, GlobalPolicyMode,
-    ModelConfigEdit, ProviderCredential, ProviderSummary,
+    ConfigSetPolicyMode, ConfigUpdated, ConfiguredModels, CustomModel, DelegateRole,
+    GlobalPolicyMode, HybridSummary, ModelConfigEdit, ProviderCredential, ProviderSummary,
 };
 pub use presets::{
     ConfigRefreshPresets, ModelPresets, PresetError, PresetModelInfo, PresetSource,
@@ -25,7 +25,8 @@ pub use presets::{
 };
 pub use protocol::{ModelProtocol, ModelRule, ModelSpec, ProtocolDialect, ProviderProtocols};
 pub use providers::{
-    ConfigGetProfile, ConfigGetProviders, ConfigGetSkillDirs, ConfigListProfiles,
-    ConfigReloadError, ConfigReloadReply, ConfigSection, ContextConfig, PolicyStaticConfig,
-    ProfileSummary, ProviderConfig, ProviderSnapshot, WebSearchConfig,
+    ConfigGetHybrid, ConfigGetProfile, ConfigGetProviders, ConfigGetSkillDirs, ConfigListProfiles,
+    ConfigReloadError, ConfigReloadReply, ConfigSection, ContextConfig, HybridRoleRoute,
+    HybridSnapshot, PolicyStaticConfig, ProfileSummary, ProviderConfig, ProviderSnapshot,
+    WebSearchConfig,
 };

@@ -1,17 +1,17 @@
-//! Single-level read-only `SubAgent` spawning, concurrency queueing, cancellation, and wakeup.
+//! Single-level `Eye` (parallel read-only) and `Hand` (serial writable) sub-agent lifecycle.
 
 use std::time::Instant;
 
 use tracing::debug;
 use vela_bus::{BusHandle, DispatchTable, ModuleContext};
-use vela_protocol::contracts::config::ConfigGetProfile;
+use vela_protocol::contracts::config::{ConfigGetProfile, HybridSnapshot};
 use vela_protocol::contracts::orchestrator::RunStarted;
 use vela_protocol::contracts::session::{SessionCreate, SessionMeta};
 use vela_protocol::contracts::tool::{ToolFinished, ToolStarted, summarize_tool_arguments};
 use vela_protocol::{
     BusError, CancelReason, CancellationToken, ConversationMessage, Envelope, MessageId,
-    ModelFacingError, ProfileId, ProfileSnapshot, RunId, RunOutcome, StepIndex, SystemError,
-    TokenUsage, ToolArguments, ToolCallId, ToolResult, ToolRiskLevel, TraceContext,
+    ModelFacingError, ProfileId, ProfileSnapshot, RunId, RunOutcome, SessionRole, StepIndex,
+    SystemError, TokenUsage, ToolArguments, ToolCallId, ToolResult, ToolRiskLevel, TraceContext,
 };
 
 use crate::handlers::{settlement, step, tool_exec};
@@ -19,7 +19,9 @@ use crate::run::RunState;
 use crate::run::phase::{ChildTaskState, ExecutingToolsState, PendingSubAgent, StepPhase};
 use crate::run::settlement::build_child_completion_result;
 use crate::run::state::TerminalIntent;
-use crate::run::subagent::synthesize_restricted_subagent_profile;
+use crate::run::subagent::{
+    synthesize_eye_profile, synthesize_hand_profile, synthesize_restricted_subagent_profile,
+};
 use crate::run::working_state::init_working_state;
 use crate::service::{OrchestratorServiceState, ReplyTargetRoute, allocate_run_id};
 
@@ -41,6 +43,7 @@ struct SpawnDispatchRequest {
     parent_session_id: vela_protocol::SessionId,
     working_directory: std::path::PathBuf,
     default_profile_id: ProfileId,
+    role: SessionRole,
     trace: TraceContext,
 }
 
@@ -54,8 +57,8 @@ pub(super) fn register(
     });
 }
 
-/// The orchestrator owns the entire `delegate_task` lifecycle, including queueing and
-/// validation failures. All events use the parent step trace, never the child's trace.
+/// The orchestrator owns the entire delegation lifecycle, including queueing and validation
+/// failures. All events use the parent step trace, never the child's trace.
 pub(super) fn publish_delegations(
     bus: &BusHandle,
     trace: &TraceContext,
@@ -63,28 +66,47 @@ pub(super) fn publish_delegations(
     indices: &[usize],
 ) {
     for &slot in indices {
-        let call = &exec.assistant_msg.tool_calls[slot];
-        let args_summary = match &call.arguments {
-            ToolArguments::Valid(args) => summarize_tool_arguments(&call.name, args),
-            ToolArguments::Malformed { .. } => String::new(),
-        };
-        bus.publish_event(&Envelope::new(
-            trace.clone(),
-            ToolStarted {
-                tool_call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                risk_level: ToolRiskLevel::ReadOnly,
-                args_summary,
-                command: None,
-            },
-        ));
+        publish_started(bus, trace, exec, slot, ToolRiskLevel::ReadOnly);
         if exec.results[slot].is_some() {
             publish_finished(bus, trace, exec, slot);
         }
     }
 }
 
-fn publish_finished(
+pub(super) fn publish_hand_started(
+    bus: &BusHandle,
+    trace: &TraceContext,
+    exec: &ExecutingToolsState,
+    slot: usize,
+) {
+    publish_started(bus, trace, exec, slot, ToolRiskLevel::Mutating);
+}
+
+fn publish_started(
+    bus: &BusHandle,
+    trace: &TraceContext,
+    exec: &ExecutingToolsState,
+    slot: usize,
+    risk_level: ToolRiskLevel,
+) {
+    let call = &exec.assistant_msg.tool_calls[slot];
+    let args_summary = match &call.arguments {
+        ToolArguments::Valid(args) => summarize_tool_arguments(&call.name, args),
+        ToolArguments::Malformed { .. } => String::new(),
+    };
+    bus.publish_event(&Envelope::new(
+        trace.clone(),
+        ToolStarted {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            risk_level,
+            args_summary,
+            command: None,
+        },
+    ));
+}
+
+pub(super) fn publish_finished(
     bus: &BusHandle,
     trace: &TraceContext,
     exec: &ExecutingToolsState,
@@ -99,8 +121,8 @@ fn publish_finished(
     ));
 }
 
-/// Spawns queued single-level `SubAgent` tasks up to `max_concurrent_subagents_per_step` and
-/// `max_active_runs`.
+/// Spawns queued single-level read-only `Eye` (or legacy `delegate_task`) tasks up to
+/// `max_concurrent_subagents_per_step` and `max_active_runs`.
 pub(crate) fn advance_subagent_queue(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
@@ -112,6 +134,42 @@ pub(crate) fn advance_subagent_queue(
     while let Some(req_info) = take_next_spawn_request(ctx, parent_run_id) {
         dispatch_single_subagent_create(ctx, parent_run_id, req_info);
     }
+}
+
+/// Spawns a single serial writable `Hand` child run occupying `in_flight_normal`.
+pub(crate) fn dispatch_hand_subagent_create(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    slot_idx: usize,
+    task: String,
+) {
+    if ctx.state.shutting_down {
+        return;
+    }
+    let Some((parent_session_id, working_directory, default_profile_id, trace)) =
+        ctx.state.runs.get(parent_run_id).map(|parent| {
+            (
+                parent.session_id.clone(),
+                parent.working_directory.clone(),
+                parent.profile.profile_id.clone(),
+                parent.trace_step(),
+            )
+        })
+    else {
+        return;
+    };
+    dispatch_single_subagent_create(
+        ctx,
+        parent_run_id,
+        SpawnDispatchRequest {
+            pending: PendingSubAgent { slot_idx, task },
+            parent_session_id,
+            working_directory,
+            default_profile_id,
+            role: SessionRole::Hand,
+            trace,
+        },
+    );
 }
 
 fn take_next_spawn_request(
@@ -132,14 +190,23 @@ fn take_next_spawn_request(
 
     let parent_session_id = parent.session_id.clone();
     let working_directory = parent.working_directory.clone();
-    let default_profile_id = subagent_prof.unwrap_or_else(|| parent.profile.profile_id.clone());
+    let default_profile_id = if parent.hybrid.eye.is_some() {
+        parent.profile.profile_id.clone()
+    } else {
+        subagent_prof.unwrap_or_else(|| parent.profile.profile_id.clone())
+    };
     let trace = parent.trace_step();
 
     let pending = {
         let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
             return None;
         };
-        if exec.active_children.len() >= max_per_step {
+        let active_eyes = exec
+            .active_children
+            .values()
+            .filter(|t| !t.is_hand())
+            .count();
+        if active_eyes >= max_per_step {
             return None;
         }
         exec.pending_children.pop_front()?
@@ -150,6 +217,7 @@ fn take_next_spawn_request(
         parent_session_id,
         working_directory,
         default_profile_id,
+        role: SessionRole::Eye,
         trace,
     })
 }
@@ -180,6 +248,7 @@ fn dispatch_single_subagent_create(
         ChildTaskState::Spawning {
             slot_idx: info.pending.slot_idx,
             task: info.pending.task,
+            role: info.role,
             child_session_id: None,
         },
     );
@@ -271,18 +340,25 @@ fn record_child_session_and_check_profile(
         return None;
     }
     let trace = parent.trace_step();
+    let has_hybrid_eye = parent.hybrid.eye.is_some();
     let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
         ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
         return None;
     };
     let Some(ChildTaskState::Spawning {
-        child_session_id, ..
+        role,
+        child_session_id,
+        ..
     }) = exec.active_children.get_mut(&child_task_id)
     else {
         ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
         return None;
     };
+    let role = *role;
     *child_session_id = Some(session_id);
+    if role == SessionRole::Hand || has_hybrid_eye {
+        return Some(ChildProfileStep::UseParentProfile);
+    }
     match ctx.state.config.subagent_profile.clone() {
         Some(pid) => Some(ChildProfileStep::FetchProfile(pid, trace)),
         None => Some(ChildProfileStep::UseParentProfile),
@@ -347,6 +423,7 @@ fn launch_child_run(
     let child_sid = child_run.session_id.clone();
     let root_sid = child_run.root_session_id.clone();
     let profile_id = child_run.profile.profile_id.clone();
+    let role = child_run.role;
     let child_trace = child_run.trace_run();
 
     ctx.state.runs.insert(child_run);
@@ -357,7 +434,8 @@ fn launch_child_run(
         parent_run_id = %parent_run_id,
         child_run_id = %child_run_id,
         child_session_id = %child_sid,
-        "launched single-level read-only sub-agent run"
+        ?role,
+        "launched single-level sub-agent run"
     );
 
     ctx.bus.publish_event(&Envelope::new(
@@ -374,77 +452,86 @@ fn launch_child_run(
     step::send_append_user_message(ctx, &child_run_id, input);
 }
 
-fn build_and_register_child_run(
-    ctx: &mut ModuleContext<OrchestratorServiceState>,
-    parent_run_id: &RunId,
-    child_task_id: u64,
+fn resolve_child_profile(
+    role: SessionRole,
+    parent: &RunState,
+    has_subagent_profile: bool,
     base_child_profile: &ProfileSnapshot,
-) -> Option<(RunState, ConversationMessage, ToolCallId)> {
-    let parent = ctx.state.runs.get_mut(parent_run_id)?;
-    if parent.is_settling() || ctx.state.shutting_down {
-        fail_spawning_child(
-            ctx,
-            parent_run_id,
-            child_task_id,
-            "parent run cancelled before sub-agent launch".to_owned(),
-        );
-        return None;
+) -> Result<
+    (
+        ProfileSnapshot,
+        vela_protocol::PolicyMode,
+        Option<vela_protocol::PolicyMode>,
+    ),
+    String,
+> {
+    match role {
+        SessionRole::Hand => {
+            let route = parent
+                .hybrid
+                .hand
+                .as_ref()
+                .ok_or_else(|| "hybrid hand model is no longer available".to_owned())?;
+            Ok((
+                synthesize_hand_profile(&parent.profile, route),
+                parent.policy_mode,
+                None,
+            ))
+        }
+        _ if parent.hybrid.eye.is_some() => {
+            let route = parent
+                .hybrid
+                .eye
+                .as_ref()
+                .ok_or_else(|| "hybrid eye model is no longer available".to_owned())?;
+            Ok((
+                synthesize_eye_profile(&parent.profile, route),
+                parent.policy_mode,
+                None,
+            ))
+        }
+        _ => {
+            let limit = has_subagent_profile.then_some(base_child_profile.policy_mode);
+            let mode = limit.map_or(parent.policy_mode, |l| parent.policy_mode.strictest(l));
+            Ok((
+                synthesize_restricted_subagent_profile(&parent.profile, base_child_profile),
+                mode,
+                limit,
+            ))
+        }
     }
+}
 
-    let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
-        ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
-        return None;
-    };
-    let Some(ChildTaskState::Spawning {
-        slot_idx,
-        task,
-        child_session_id: Some(child_sid),
-    }) = exec.active_children.get(&child_task_id).cloned()
-    else {
-        ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
-        return None;
-    };
+struct ChildSpec {
+    child_session_id: vela_protocol::SessionId,
+    slot_idx: usize,
+    task: String,
+    role: SessionRole,
+    profile: ProfileSnapshot,
+    policy_mode: vela_protocol::PolicyMode,
+    policy_mode_limit: Option<vela_protocol::PolicyMode>,
+}
 
-    let parent_tool_call_id = exec.assistant_msg.tool_calls[slot_idx].id.clone();
-    let child_run_id = allocate_run_id();
-    exec.active_children
-        .insert(child_task_id, ChildTaskState::Running);
-    exec.active_child_runs
-        .insert(child_run_id.clone(), child_task_id);
-    ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
-
-    let restricted = synthesize_restricted_subagent_profile(&parent.profile, base_child_profile);
-    let policy_mode_limit = ctx
-        .state
-        .config
-        .subagent_profile
-        .as_ref()
-        .map(|_| base_child_profile.policy_mode);
-    let policy_mode = policy_mode_limit.map_or(parent.policy_mode, |limit| {
-        parent.policy_mode.strictest(limit)
-    });
-    let root_sid = parent.root_session_id.clone();
-    let parent_sid = parent.session_id.clone();
-
-    ctx.state.locks.promote_to_active(
-        &child_sid,
-        child_run_id.clone(),
-        root_sid.clone(),
-        Some(parent_sid),
-    );
-
-    let input = ConversationMessage::user_text(task);
-    let working_state = init_working_state(&input, ctx.state.config.working_state_goal_max_chars);
-
-    let child_run = RunState {
+fn build_child_run_state(
+    parent: &RunState,
+    child_run_id: RunId,
+    spec: ChildSpec,
+    goal_max_chars: usize,
+    salt: [u8; 16],
+) -> (RunState, ConversationMessage) {
+    let input = ConversationMessage::user_text(spec.task);
+    let working_state = init_working_state(&input, goal_max_chars);
+    let run = RunState {
         run_id: child_run_id,
-        session_id: child_sid,
-        root_session_id: root_sid.clone(),
-        parent_run_id: Some(parent_run_id.clone()),
-        parent_link: Some((parent_run_id.clone(), slot_idx)),
-        profile: restricted,
-        policy_mode,
-        policy_mode_limit,
+        session_id: spec.child_session_id,
+        root_session_id: parent.root_session_id.clone(),
+        parent_run_id: Some(parent.run_id.clone()),
+        parent_link: Some((parent.run_id.clone(), spec.slot_idx)),
+        role: spec.role,
+        hybrid: HybridSnapshot::default(),
+        profile: spec.profile,
+        policy_mode: spec.policy_mode,
+        policy_mode_limit: spec.policy_mode_limit,
         working_directory: parent.working_directory.clone(),
         workspace_roots: parent.workspace_roots.clone(),
         step_index: StepIndex::FIRST,
@@ -459,12 +546,87 @@ fn build_and_register_child_run(
         phase: StepPhase::AppendingUserInput(input.clone()),
         terminal_intent: None,
         last_assistant_text: None,
-        pages: crate::run::pages::Pages::new(ctx.state.version_salts.for_session(&root_sid)),
+        pages: crate::run::pages::Pages::new(salt),
         headroom: 0,
         native_tools: Vec::new(),
         extensions: vela_protocol::contracts::context::ExtensionRoutes::default(),
         had_side_effects_on_cancel: false,
     };
+    (run, input)
+}
+
+fn build_and_register_child_run(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    child_task_id: u64,
+    base_child_profile: &ProfileSnapshot,
+) -> Option<(RunState, ConversationMessage, ToolCallId)> {
+    let has_subagent_profile = ctx.state.config.subagent_profile.is_some();
+    let parent = ctx.state.runs.get(parent_run_id)?;
+    if parent.is_settling() || ctx.state.shutting_down {
+        fail_spawning_child(
+            ctx,
+            parent_run_id,
+            child_task_id,
+            "parent run cancelled before sub-agent launch".to_owned(),
+        );
+        return None;
+    }
+    let StepPhase::ExecutingTools(exec) = &parent.phase else {
+        ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
+        return None;
+    };
+    let Some(ChildTaskState::Spawning {
+        slot_idx,
+        task,
+        role,
+        child_session_id: Some(child_sid),
+    }) = exec.active_children.get(&child_task_id).cloned()
+    else {
+        ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
+        return None;
+    };
+    let (profile, policy_mode, policy_mode_limit) =
+        match resolve_child_profile(role, parent, has_subagent_profile, base_child_profile) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                fail_spawning_child(ctx, parent_run_id, child_task_id, err);
+                return None;
+            }
+        };
+    let root_sid = parent.root_session_id.clone();
+    let parent_sid = parent.session_id.clone();
+    let salt = ctx.state.version_salts.for_session(&root_sid);
+    let child_run_id = allocate_run_id();
+    let (child_run, input) = build_child_run_state(
+        parent,
+        child_run_id.clone(),
+        ChildSpec {
+            child_session_id: child_sid.clone(),
+            slot_idx,
+            task,
+            role,
+            profile,
+            policy_mode,
+            policy_mode_limit,
+        },
+        ctx.state.config.working_state_goal_max_chars,
+        salt,
+    );
+    let parent = ctx.state.runs.get_mut(parent_run_id)?;
+    let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
+        ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
+        return None;
+    };
+    let parent_tool_call_id = exec.assistant_msg.tool_calls[slot_idx].id.clone();
+    exec.active_children
+        .insert(child_task_id, ChildTaskState::Running { role });
+    exec.active_child_runs
+        .insert(child_run_id.clone(), child_task_id);
+    ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
+    ctx.state
+        .locks
+        .promote_to_active(&child_sid, child_run_id, root_sid, Some(parent_sid));
     Some((child_run, input, parent_tool_call_id))
 }
 
@@ -485,8 +647,13 @@ pub(crate) fn on_child_run_settled(
             return;
         };
         exec.active_children.remove(&task_id);
+        let limit = if exec.in_flight_normal == Some(info.slot_idx) {
+            exec.in_flight_normal = None;
+            exec.in_flight_limit
+        } else {
+            exec.slot_limit
+        };
         let call = &exec.assistant_msg.tool_calls[info.slot_idx];
-        let limit = exec.slot_limit;
         let result = build_child_completion_result(call, info.outcome, info.final_text);
         exec.record_result(info.slot_idx, result, limit);
         publish_finished(&ctx.bus, &trace, exec, info.slot_idx);
@@ -502,6 +669,7 @@ pub(crate) fn on_child_run_settled(
         return;
     }
 
+    tool_exec::advance_normal_tools(ctx, &info.parent_run_id);
     advance_subagent_queue(ctx, &info.parent_run_id);
     tool_exec::maybe_commit_executing_step(ctx, &info.parent_run_id);
 }
@@ -527,10 +695,13 @@ pub(crate) fn cancel_executing_children(
     let active = exec.active_children.len();
     exec.active_children.retain(|_, task| match task {
         ChildTaskState::Spawning { slot_idx, .. } => {
+            if exec.in_flight_normal == Some(*slot_idx) {
+                exec.in_flight_normal = None;
+            }
             unstarted.push(*slot_idx);
             false
         }
-        ChildTaskState::Running => true,
+        ChildTaskState::Running { .. } => true,
     });
     let spawning = active - exec.active_children.len();
     if spawning > 0 {
@@ -585,8 +756,13 @@ fn fail_spawning_child(
             exec.active_children.remove(&child_task_id)
         {
             ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
+            let limit = if exec.in_flight_normal == Some(slot_idx) {
+                exec.in_flight_normal = None;
+                exec.in_flight_limit
+            } else {
+                exec.slot_limit
+            };
             let call = &exec.assistant_msg.tool_calls[slot_idx];
-            let limit = exec.slot_limit;
             let result = ToolResult::from_error(
                 call.id.clone(),
                 call.name.clone(),
@@ -606,6 +782,7 @@ fn fail_spawning_child(
         settlement::try_settle_executing_cancel(ctx, parent_run_id);
         return;
     }
+    tool_exec::advance_normal_tools(ctx, parent_run_id);
     advance_subagent_queue(ctx, parent_run_id);
     tool_exec::maybe_commit_executing_step(ctx, parent_run_id);
 }

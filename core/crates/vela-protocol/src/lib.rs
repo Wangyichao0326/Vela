@@ -23,7 +23,7 @@ pub use domain::conversation::{
 };
 pub use domain::execution::{
     ApprovalDecision, ApprovalScope, CancelReason, PolicyDecision, PolicyMode, RunOutcome,
-    RunStatus, RunSummary, TokenUsage,
+    RunStatus, RunSummary, SessionRole, TokenUsage,
 };
 pub use domain::model::{
     CacheHints, FinishReason, Modality, ModelCapabilities, ModelOptions, ModelPricing,

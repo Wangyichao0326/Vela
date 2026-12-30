@@ -11,7 +11,7 @@ use vela_protocol::contracts::orchestrator::{RunStart, RunStartReply, RunStarted
 use vela_protocol::contracts::session::{LoadView, SessionLoad, SessionLoadResult, SessionMeta};
 use vela_protocol::{
     BusError, CancellationToken, Envelope, MessageId, MessageRole, ProfileSnapshot, SessionId,
-    StepIndex, SystemError, TokenUsage, TraceContext,
+    SessionRole, StepIndex, SystemError, TokenUsage, TraceContext,
 };
 
 use crate::handlers::{step, subagent};
@@ -284,12 +284,25 @@ fn promote_and_launch_run(
         meta.parent_session_id,
     );
 
+    let hybrid = if cmd.parent_run_id.is_none() {
+        ctx.state.config.hybrid.clone()
+    } else {
+        vela_protocol::contracts::config::HybridSnapshot::default()
+    };
+    let role = if cmd.parent_run_id.is_none() && hybrid.is_active() {
+        SessionRole::Brain
+    } else {
+        SessionRole::Standard
+    };
+
     let run = RunState {
         run_id: run_id.clone(),
         session_id: session_id.clone(),
         root_session_id,
         parent_run_id: cmd.parent_run_id,
         parent_link: None,
+        role,
+        hybrid,
         policy_mode: cmd
             .policy_mode
             .or(ctx.state.config.global_policy_mode)

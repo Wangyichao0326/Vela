@@ -15,7 +15,9 @@ use crate::handlers::{settlement, skills, step, subagent};
 use crate::run::phase::{CommitOutcomeIntent, ExecutingToolsState, StepPhase, ToolRoute};
 use crate::run::settlement::publish_step_finished;
 use crate::run::state::TerminalIntent;
-use crate::run::subagent::{build_normal_queue, prepare_subagent_queue};
+use crate::run::subagent::{
+    SubagentQueueContext, build_normal_queue, prepare_subagent_queue, validate_hand_call,
+};
 use crate::run::working_state::update_working_state_from_step;
 use crate::service::{OrchestratorServiceState, ReplyTargetRoute};
 
@@ -66,8 +68,11 @@ pub(crate) fn enter_executing_tools(
     let initial_limit = run.slot_limit(exec.usage, calls_len);
     exec.init_budget(step_budget, initial_limit);
     exec.pending_children = prepare_subagent_queue(
-        run.parent_run_id.is_some(),
-        &run.profile.tool_allowlist,
+        SubagentQueueContext {
+            has_parent: run.parent_run_id.is_some(),
+            role: run.role,
+            allowlist: &run.profile.tool_allowlist,
+        },
         &exec.assistant_msg.tool_calls,
         init.subagent_indices,
         &mut exec.results,
@@ -85,15 +90,21 @@ pub(crate) fn advance_normal_tools(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     run_id: &RunId,
 ) {
-    let Some(Dispatch {
+    let Some(next) = pop_next_allowed_tool(ctx, run_id) else {
+        return;
+    };
+    let Dispatch {
         slot_idx,
         trace,
         req,
         activation,
         resume,
-    }) = pop_next_allowed_tool(ctx, run_id)
-    else {
-        return;
+    } = match next {
+        NextSerial::Hand { slot_idx, task } => {
+            subagent::dispatch_hand_subagent_create(ctx, run_id, slot_idx, task);
+            return;
+        }
+        NextSerial::Tool(dispatch) => *dispatch,
     };
     if matches!(req.tool_call.name.as_str(), "files" | "edit") {
         super::filesystem::execute(ctx, trace, req.tool_call, resume);
@@ -136,6 +147,11 @@ pub(super) fn workspace_finished(
     }
 }
 
+enum NextSerial {
+    Tool(Box<Dispatch>),
+    Hand { slot_idx: usize, task: String },
+}
+
 struct Dispatch {
     slot_idx: usize,
     trace: vela_protocol::TraceContext,
@@ -147,16 +163,16 @@ struct Dispatch {
 fn check_route(
     route: &ToolRoute,
     name: &str,
-    child: bool,
+    read_only_child: bool,
     filter: &vela_protocol::ToolFilter,
 ) -> Result<(), ModelFacingError> {
-    if child && name.starts_with("mcp__") {
+    if read_only_child && name.starts_with("mcp__") {
         return Err(ModelFacingError::policy_denied(
             "MCP tools are unavailable in read-only sub-sessions",
         ));
     }
     if matches!(route, ToolRoute::Filesystem)
-        && ((child && name == "edit")
+        && ((read_only_child && name == "edit")
             || !vela_protocol::contracts::filesystem::filesystem_enabled(filter)
             || (name == "edit" && !vela_protocol::contracts::filesystem::edit_enabled(filter)))
     {
@@ -182,73 +198,136 @@ fn take_page(
     }
 }
 
+/// Launch preconditions for one queued `Hand` call.
+#[derive(Clone, Copy)]
+struct HandGate {
+    /// `true` when the parent run is itself a sub-session, which forbids nested delegation.
+    parent_is_sub_session: bool,
+    /// `true` when the run's hybrid snapshot configures a `hand` model.
+    has_hand: bool,
+    /// `true` when global `max_active_runs` leaves no room for another child run.
+    at_cap: bool,
+}
+
+/// Pops the next queued `hand` call once the parent's serial slot is free.
+///
+/// At the global run cap a `hand` call fails fast rather than queueing forever; while sibling
+/// children are still active it waits for them to settle first, since they are the only thing
+/// that can free capacity for this run.
+fn try_pop_hand(
+    bus: &BusHandle,
+    trace: &vela_protocol::TraceContext,
+    exec: &mut ExecutingToolsState,
+    gate: HandGate,
+    allowlist: &vela_protocol::ToolFilter,
+) -> Option<Result<NextSerial, ()>> {
+    if gate.at_cap {
+        if !exec.active_children.is_empty() {
+            return Some(Err(()));
+        }
+        let item = exec.pending_normal.pop_front()?;
+        let original = &exec.assistant_msg.tool_calls[item.slot_idx];
+        subagent::publish_hand_started(bus, trace, exec, item.slot_idx);
+        let result = ToolResult::from_error(
+            original.id.clone(),
+            original.name.clone(),
+            ModelFacingError::sub_agent_failed("global max_active_runs limit reached", true),
+        );
+        exec.record_result(item.slot_idx, result, exec.slot_limit);
+        subagent::publish_finished(bus, trace, exec, item.slot_idx);
+        return None;
+    }
+    let item = exec.pending_normal.pop_front()?;
+    let original = &exec.assistant_msg.tool_calls[item.slot_idx];
+    subagent::publish_hand_started(bus, trace, exec, item.slot_idx);
+    match validate_hand_call(
+        gate.parent_is_sub_session,
+        gate.has_hand,
+        allowlist,
+        &original.arguments,
+    ) {
+        Ok(task) => {
+            exec.in_flight_normal = Some(item.slot_idx);
+            exec.in_flight_limit = exec.refresh_slot_limit();
+            Some(Ok(NextSerial::Hand {
+                slot_idx: item.slot_idx,
+                task,
+            }))
+        }
+        Err(error) => {
+            let result = ToolResult::from_error(original.id.clone(), original.name.clone(), error);
+            exec.record_result(item.slot_idx, result, exec.slot_limit);
+            subagent::publish_finished(bus, trace, exec, item.slot_idx);
+            None
+        }
+    }
+}
+
 fn pop_next_allowed_tool(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     run_id: &RunId,
-) -> Option<Dispatch> {
+) -> Option<NextSerial> {
     loop {
+        let at_cap = ctx.state.active_and_pending_count()
+            >= ctx.state.config.max_active_runs.max(1) as usize;
         let run = ctx.state.runs.get_mut(run_id)?;
         if run.is_settling() {
             return None;
         }
         let trace = run.trace_step();
         let allowlist = run.profile.tool_allowlist.with_baseline_tools();
-        let caller_model_id = run.profile.model_id.clone();
-        let cancellation = run.cancellation.clone();
+        let hand_gate = HandGate {
+            parent_is_sub_session: run.parent_run_id.is_some(),
+            has_hand: run.has_hand(),
+            at_cap,
+        };
+        let read_only_child = run.role == vela_protocol::SessionRole::Eye;
         let StepPhase::ExecutingTools(exec) = &mut run.phase else {
             return None;
         };
         if exec.in_flight_normal.is_some() || waits_for_checkpoint(exec) {
             return None;
         }
+        if matches!(
+            exec.pending_normal.front().map(|i| &i.route),
+            Some(ToolRoute::Hand)
+        ) {
+            match try_pop_hand(&ctx.bus, &trace, exec, hand_gate, &allowlist) {
+                Some(Ok(hand)) => return Some(hand),
+                Some(Err(())) => return None,
+                None => continue,
+            }
+        }
         let item = exec.pending_normal.pop_front()?;
-        let original = &exec.assistant_msg.tool_calls[item.slot_idx];
-        let (call, binding) = match crate::run::extensions::resolve(
-            original,
+        let Some((call, binding)) = resolve_and_check(
+            &item.route,
+            read_only_child,
             &run.native_tools,
             &run.extensions,
             &allowlist,
-        ) {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                let result = ToolResult::from_error(original.id.clone(), &original.name, error);
-                exec.record_result(item.slot_idx, result, exec.slot_limit);
-                continue;
-            }
-        };
-        if let Err(error) = check_route(
-            &item.route,
-            &call.name,
-            run.parent_run_id.is_some(),
-            &allowlist,
-        ) {
-            let result = ToolResult::from_error(call.id.clone(), call.name.clone(), error);
-            record_failed_slot(exec, &ctx.bus, &trace, item.slot_idx, result);
+            &ctx.bus,
+            &trace,
+            exec,
+            item.slot_idx,
+        ) else {
             continue;
-        }
-        let activation = if matches!(call.name.as_str(), "activate_skill" | "discover_skills") {
-            match skills::dispatch(&call, &allowlist, &run.working_state.skills) {
-                skills::SkillDispatch::Activate(name) => Some(name),
-                skills::SkillDispatch::Ready(result) => {
-                    exec.record_result(item.slot_idx, result, exec.slot_limit);
-                    continue;
-                }
-            }
-        } else {
-            None
         };
-        let resume = match take_page(&mut run.pages, &call) {
-            Ok(page) => page,
-            Err(error) => {
-                let result = ToolResult::from_error(call.id.clone(), call.name.clone(), error);
-                record_failed_slot(exec, &ctx.bus, &trace, item.slot_idx, result);
-                continue;
-            }
+        let Some((activation, resume)) = prepare_serial_tool(
+            &mut run.pages,
+            &call,
+            &allowlist,
+            &run.working_state.skills,
+            &ctx.bus,
+            &trace,
+            exec,
+            item.slot_idx,
+        ) else {
+            continue;
         };
         exec.in_flight_normal = Some(item.slot_idx);
         exec.in_flight_limit = exec.refresh_slot_limit();
         let allowlist = dispatch_allowlist(&call.name, &run.extensions.eligible, allowlist);
-        return Some(Dispatch {
+        return Some(NextSerial::Tool(Box::new(Dispatch {
             slot_idx: item.slot_idx,
             trace,
             req: ToolExecute {
@@ -256,13 +335,92 @@ fn pop_next_allowed_tool(
                 tool_call: call,
                 tool_allowlist: allowlist,
                 timeout_override_ms: None,
-                caller_model_id: Some(caller_model_id),
-                cancellation,
+                caller_model_id: Some(run.profile.model_id.clone()),
+                cancellation: run.cancellation.clone(),
             },
             activation,
             resume,
-        });
+        })));
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_and_check<'a>(
+    route: &ToolRoute,
+    read_only_child: bool,
+    native_tools: &[String],
+    extensions: &'a vela_protocol::contracts::context::ExtensionRoutes,
+    allowlist: &vela_protocol::ToolFilter,
+    bus: &BusHandle,
+    trace: &vela_protocol::TraceContext,
+    exec: &mut ExecutingToolsState,
+    slot_idx: usize,
+) -> Option<(
+    ToolCall,
+    Option<&'a vela_protocol::contracts::tool::ToolDescriptorSummary>,
+)> {
+    let original = exec.assistant_msg.tool_calls[slot_idx].clone();
+    let (call, binding) =
+        match crate::run::extensions::resolve(&original, native_tools, extensions, allowlist) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                exec.record_result(
+                    slot_idx,
+                    ToolResult::from_error(original.id, &original.name, error),
+                    exec.slot_limit,
+                );
+                return None;
+            }
+        };
+    if let Err(error) = check_route(route, &call.name, read_only_child, allowlist) {
+        record_failed_slot(
+            exec,
+            bus,
+            trace,
+            slot_idx,
+            ToolResult::from_error(call.id.clone(), call.name.clone(), error),
+        );
+        return None;
+    }
+    Some((call, binding))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_serial_tool(
+    pages: &mut crate::run::pages::Pages,
+    call: &ToolCall,
+    allowlist: &vela_protocol::ToolFilter,
+    skills_state: &vela_protocol::contracts::skill::RunSkills,
+    bus: &BusHandle,
+    trace: &vela_protocol::TraceContext,
+    exec: &mut ExecutingToolsState,
+    slot_idx: usize,
+) -> Option<(Option<String>, Option<crate::run::pages::Stored>)> {
+    let activation = if matches!(call.name.as_str(), "activate_skill" | "discover_skills") {
+        match skills::dispatch(call, allowlist, skills_state) {
+            skills::SkillDispatch::Activate(name) => Some(name),
+            skills::SkillDispatch::Ready(result) => {
+                exec.record_result(slot_idx, result, exec.slot_limit);
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    let resume = match take_page(pages, call) {
+        Ok(page) => page,
+        Err(error) => {
+            record_failed_slot(
+                exec,
+                bus,
+                trace,
+                slot_idx,
+                ToolResult::from_error(call.id.clone(), call.name.clone(), error),
+            );
+            return None;
+        }
+    };
+    Some((activation, resume))
 }
 
 /// A crash after a rename must leave a recoverable edit slot in the session.

@@ -242,10 +242,7 @@ pub(super) fn apply_reload_outcome(
     }
 
     let next_rev = state.snapshot.revision.saturating_add(1);
-    if changed.contains(&ConfigSection::Providers)
-        || changed.contains(&ConfigSection::Profiles)
-        || state.snapshot.core.default_profile != candidate.core.default_profile
-    {
+    if affects_model_revision(&changed, &state.snapshot, &candidate) {
         state.model_revision = next_rev;
     }
     let policy_mode_changed = state.snapshot.core.policy_mode != candidate.core.policy_mode;
@@ -292,6 +289,19 @@ pub(super) fn apply_reload_outcome(
         revision: next_rev,
         changed_sections: changed,
     })
+}
+
+fn affects_model_revision(
+    changed: &[ConfigSection],
+    prev: &ConfigState,
+    next: &ConfigState,
+) -> bool {
+    changed.iter().any(|section| {
+        matches!(
+            section,
+            ConfigSection::Providers | ConfigSection::Profiles | ConfigSection::Hybrid
+        )
+    }) || prev.core.default_profile != next.core.default_profile
 }
 
 fn start_queued_reload(

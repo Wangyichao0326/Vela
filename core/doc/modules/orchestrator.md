@@ -22,7 +22,7 @@ The orchestrator checks remaining Step capacity before approval and allocates bo
 
 - **Responsible for**:
   1. **Session serial gating**: Maintaining the active session lock table to ensure at most one active `Run` executes per `session_id` at any time, while different sessions run concurrently by default.
-  2. **Explicit Step state machine progression**: Driving the single-turn loop through "input persistence → context assembly → model inference → (if tools exist) branching (normal tools batch-approved then executed serially; `SubAgent` delegations bypass approval and `Tool` to spawn child Runs in parallel) → atomic Step commit".
+  2. **Explicit Step state machine progression**: Driving the single-turn loop through "input persistence → context assembly → model inference → (if tools exist) branching (ordinary tools batch-approved then executed serially; `delegate_eye` / `delegate_task` delegations bypass approval and `Tool` to spawn read-only child Runs in parallel, while `delegate_hand` enters the serial queue) → atomic Step commit".
   3. **Run-level config freezing and priority resolution**: Resolving and freezing `ProfileSnapshot` at startup in the order `RunStart.profile_id` > `SessionMeta.default_profile_id` > `Config.core.default_profile`.
   4. **Step limit circuit breaking**: Enforcing the hard `ProfileSnapshot.max_steps` limit; no Run-level wall-clock total timeout is imposed, allowing long tasks to progress until the model stops requesting tools or `max_steps` is exhausted.
   5. **Mid-run cancellation and history validity finalization**: Prioritizing `RunCancel` / `Shutdown`, deciding based on the "whether tool side effects have occurred" boundary whether to discard the half-step or pad and persist a cancelled `StepRecord`, cascading cancellation to all in-flight child Runs, and then releasing the session lock.
@@ -105,7 +105,7 @@ RunStartReply
 
 This command takes `policy_mode` and an optional `session_id`. When a session is specified, it updates the task currently starting or running in that session. When omitted, it persists user-level `[core].policy_mode` and updates all active runs with the selected mode. Pending tool approvals are re-evaluated.
 
-When a new turn starts, the mode is resolved in the order `RunStart.policy_mode`, global mode, Profile mode; if none are set, it defaults to `WorkspaceAuto` (`PolicyMode::default()`). Sub-agents remain constrained by the parent run and the configured sub-agent Profile.
+When a new turn starts, the mode is resolved in the order `RunStart.policy_mode`, global mode, Profile mode; if none are set, it defaults to `WorkspaceAuto` (`PolicyMode::default()`). Sub-agents remain constrained by the parent run and the configured sub-agent Profile; hybrid `Eye` / `Hand` children inherit the parent Profile and policy mode and only swap the model route and permissions.
 
 #### `RunCancel` (Cancel a Specified Run)
 
@@ -143,20 +143,21 @@ Sent by `Gateway` to `Orchestrator` when handling `session.delete` / `folder.del
 
 ### 3.2 Outbound Collaborative Commands
 
-`Orchestrator` coordinates the following modules via point-to-point async `Command`s and subscribes to `GlobalPolicyMode` events broadcast by `Config` to synchronize global policy mode changes:
+`Orchestrator` coordinates the following modules via point-to-point async `Command`s, and subscribes to `GlobalPolicyMode` events (global policy mode changes) and `ConfigUpdated` events (to refresh hybrid routing via `ConfigGetHybrid`) broadcast by `Config`:
 
 | Target Module | Outbound `Command` | Invocation Timing and Consumption Notes |
 |---|---|---|
 | `Session` | `SessionCreate` | When a parent Run triggers `SubAgent` delegation, directly requests creating an independent child session inheriting `root_session_id` and `working_directory` |
 | `Session` | `SessionLoad` | Loads `SessionMeta` at startup to validate session existence and workspace |
 | `Config` | `ConfigGetProfile` | Resolves `ProfileId` via three-tier priority at startup (including child Run initialization), fetching and freezing `ProfileSnapshot` for the turn |
+| `Config` | `ConfigGetHybrid` | Pulled after `ConfigUpdated` reports a `Hybrid` / `Core` / `Providers` change; the newer `HybridSnapshot` decides the `SessionRole` and child routes of Runs started afterwards |
 | `Config` | `ConfigSetPolicyMode` | Persists/synchronizes `core.policy_mode` in response to global `SetPolicyMode` |
 | `Skill` | `PrepareSkills` / `SkillUpdateModes` | Prepares/activates skills for the turn at startup or when the model calls `activate_skill`; notifies `Skill` to recalculate pending activations on mode change |
 | `Session` | `SessionAppendUserMessage` | Persists the turn's `input` (or child Run's task instruction) before entering the Step loop, obtaining the baseline `seq` |
-| `Context` | `ContextAssemble` | Passed at the start of each step with `session_id`, frozen `ProfileSnapshot` (including `config_revision`), `expected_seq`, just-committed `committed_delta`, current `WorkingState`, `last_usage`, `last_usage_seq`, `is_final_step`, and `CancellationToken` |
+| `Context` | `ContextAssemble` | Passed at the start of each step with `session_id`, frozen `ProfileSnapshot` (including `config_revision`), `expected_seq`, just-committed `committed_delta`, current `WorkingState`, `last_usage`, `last_usage_seq`, `is_final_step`, the run's `role` and `has_hand`, and `CancellationToken` |
 | `Model` | `ModelGenerate` | Initiates inference with `ModelVisibility::UserFacing`, passing through `config_revision` and `model_input.allow_hosted_web_search`; `Model` decides whether to inject native search based on search config and model capabilities. Successful `web_search` calls count internal model usage toward Run totals while keeping main model context stats separate. Returns `assistant_message`, `usage`, `finish_reason` |
 | `Policy` | `PolicyCheck` / `AuthorizeFilesystem` / `PolicyUpdateModes` | Submits normal tool calls or workspace plans returned by the model for adjudication; notifies `Policy` to re-evaluate pending approvals on policy mode changes |
-| `Tool` | `ToolExecute` / `CompileFilesystem` / `AdmitFilesystem` / `ExecuteFilesystem` | Serially executes approved normal tools, or drives the compilation, admission, and execution pipeline for `files` / `edit` plans (`SubAgent` delegations bypass `Tool`) |
+| `Tool` | `ToolExecute` / `CompileFilesystem` / `AdmitFilesystem` / `ExecuteFilesystem` | Serially executes approved ordinary tools, or drives the compilation, admission, and execution pipeline for `files` / `edit` plans (all delegation tools are handled by `Orchestrator`) |
 | `Session` | `SessionCommitStep` | Persists `StepRecord` for text-only replies, **upon completion of normal tools or parallel child Run finalization (in-place update by `(run_id, step_index)`)**, or after mid-run cancellation with side effects; refreshes `last_usage_seq` upon final completion |
 | `Session` | `SessionFinishRun` | Called when any `Run` reaches a terminal state (`Completed` / `Failed` / `Cancelled`) after history is committed and before releasing the lock, persisting the turn's `RunOutcome` summary for reconnect queries |
 | `Session` | `FolderList` / `SessionList` / `SessionDelete` / `FolderDelete` | `FolderTrash` gate enumerates and locks active sessions under the folder before safely forwarding soft-delete commands |
@@ -172,7 +173,7 @@ Broadcast non-blockingly via `Bus` for real-time UI push by `Gateway` and consum
 | Event Name | Core Fields | Trigger Timing and Semantics |
 |---|---|---|
 | **`RunStarted`** | `session_id`, `root_session_id`, `run_id`, `parent_run_id`, `parent_tool_call_id`, `profile_id` | For child Runs, `parent_tool_call_id` points to the delegating parent tool call; left empty for normal Runs |
-| **`ToolStarted` / `ToolFinished`** | `tool_call_id`, `tool_name`, argument or result summary | Each `delegate_task` broadcasts a start event when the parent Step enters tool execution, and a separate finish event when its result is finalized. Workspace calls broadcast a start event upon approval when entering execution, and the scheduler broadcasts a finish event once the final result is determined. Preflight rejections and un-dispatched cancellations broadcast only the finish event |
+| **`ToolStarted` / `ToolFinished`** | `tool_call_id`, `tool_name`, argument or result summary | Each delegation call (`delegate_task` / `delegate_eye` / `delegate_hand`) broadcasts a start event when the parent Step enters tool execution, and a separate finish event when its result is finalized. Workspace calls broadcast a start event upon approval when entering execution, and the scheduler broadcasts a finish event once the final result is determined. Preflight rejections and un-dispatched cancellations broadcast only the finish event |
 | **`StepStarted`** | `step_index: u32`, `max_steps: u32` | Broadcast before initiating `ContextAssemble` for each step, enabling the frontend to display step progress (e.g., `Step 3/20`) |
 | **`StepFinished`** | `step_index: u32`, `has_tool_calls: bool`, `usage: TokenUsage`, `status: Complete \| Cancelled` | Broadcast after the final `StepRecord` (`Complete` / `Cancelled`) is successfully persisted (`InProgress` is not broadcast) |
 | **`RunFinished`** | `outcome: RunOutcome::Completed { total_steps, total_usage, finish_reason, truncated }` | Broadcast after the model returns valid closing text and both `Session` commit and `SessionFinishRun` succeed (`truncated = true` indicates truncation due to `FinishReason::Length`; for child Runs, also writes the final text back to the parent Run in `Orchestrator` memory and wakes it) |
@@ -219,16 +220,16 @@ StepPhase
 ├── PreparingSkills                        // Waiting for Skill module to finish turn skill preparation
 ├── AssemblingContext                      // Waiting for ContextAssemble reply
 ├── GeneratingModel                        // Waiting for ModelGenerate reply
-├── CheckingPolicy { assistant_msg, usage } // Waiting for PolicyCheck reply for normal tool batch (skipped for pure SubAgent batches)
-├── ExecutingTools {                       // Grouped scheduling of tool_calls[0..N]: normal tools serial in order, SubAgents spawned in bounded parallel batches
+├── CheckingPolicy { assistant_msg, usage } // Waiting for PolicyCheck reply for the ordinary tool batch (skipped when no ordinary tool exists)
+├── ExecutingTools {                       // Grouped scheduling of tool_calls[0..N]: serial queue for ordinary tools, workspace plans and `delegate_hand`; read-only delegations spawned in bounded parallel batches
 │       assistant_msg, usage,
-│       verdicts,                          // Covers normal tool indices only
+│       verdicts,                          // Covers ordinary tool indices only (not `files`/`edit` or delegation)
 │       results: Vec<Option<ToolResult>>,  // Slotted by original tool_calls index
-│       pending_normal: VecDeque<usize>,   // Queue of normal tool indices to execute serially
-│       in_flight_normal: Option<usize>,   // Currently in-flight normal tool index
-│       pending_children: VecDeque<usize>, // SubAgent slots queued by per-step concurrency cap
+│       pending_normal: VecDeque<PendingNormalTool>, // Serial queue in call order: Ordinary(verdict) | Filesystem | Hand
+│       in_flight_normal: Option<usize>,   // Currently in-flight serial slot index
+│       pending_children: VecDeque<usize>, // Read-only delegation slots queued by per-step concurrency cap
 │       commit_in_flight: bool,            // Prevents overlapping SessionCommitStep calls on multiple parallel completions
-│       active_children: HashMap<u64, ChildTaskState>, // Parallel in-flight child tasks (Spawning { slot_idx, task, child_session_id } | Running)
+│       active_children: HashMap<u64, ChildTaskState>, // In-flight child tasks (Spawning { slot_idx, task, role, child_session_id } | Running { role })
 │       active_child_runs: HashMap<RunId, u64>         // Child RunId -> task ID mapping
 │   }
 ├── CommittingStep {                       // Waiting for final StepRecord(Complete) SessionCommitStep reply
@@ -248,19 +249,21 @@ Key transition rules:
      - **`FinishReason::ToolCalls` with empty `tool_calls`**: Treated as an upstream protocol anomaly; terminate with `SystemError::ModelProviderError` and publish `RunFailed`.
      - **With `tool_calls` (`ToolCalls` / `Stop` / `Length`-truncated arguments)**: Check whether `step_index >= profile.max_steps`:
        - **Limit reached**: **Do not submit for approval or execute this batch of tools**, preventing partial side effects that cannot be returned to the model for wrap-up; terminate immediately with `SystemError::MaxStepsExceeded` (preserving the previous complete valid Step boundary), call `SessionFinishRun`, release the lock, and publish `RunFailed`.
-       - **Under limit**: Split `tool_calls` into **normal tools** and **built-in `SubAgent` calls**:
-         - If normal tools exist: enter `CheckingPolicy` (allowing indefinite human approval wait), sending a batch `PolicyCheck` carrying only the normal tool subset to `Policy`;
-         - If all are `SubAgent` calls: skip `CheckingPolicy` and enter `ExecutingTools` directly.
-2. **Serial normal tools and parallel single-layer read-only `SubAgent` spawning**:
-   - Upon entering `ExecutingTools`, enqueue normal tool indices in order into `pending_normal` (executing 1 head item at a time), while spawning all `SubAgent` calls in this step as a **parallel group** (writing results back to `results` at each call's original `slot_idx`, naturally preserving order):
-     - **Normal tool queue (one by one serially)**:
+       - **Under limit**: Split `tool_calls` into **ordinary tools** (batch-approved through `PolicyCheck`), **workspace plan calls** (`files` / `edit`, authorized by the filesystem preflight pipeline), and **built-in delegation calls** (`delegate_eye` / legacy `delegate_task` read-only, `delegate_hand` writable):
+         - If ordinary tools exist: enter `CheckingPolicy` (allowing indefinite human approval wait), sending a batch `PolicyCheck` carrying only the ordinary tool subset to `Policy`;
+         - If no ordinary tool exists: skip `CheckingPolicy` and enter `ExecutingTools` directly.
+2. **Serial queue and role-based delegation scheduling**:
+   - Upon entering `ExecutingTools`, build `pending_normal` in original `tool_calls` order for every serial item—ordinary tools, `files` / `edit` workspace plans, and `delegate_hand`—while spawning the read-only delegation calls (`delegate_eye` / `delegate_task`) as a **parallel group** (writing results back to `results` at each call's original `slot_idx`, naturally preserving order):
+     - **Serial queue (one at a time, in call order)**:
        - If `verdict` is `Deny { reason }`: skip `Tool`, write `PolicyDenied` directly into `results[idx]`, and advance to the next item;
-       - If `verdict` is `Allow`: set `in_flight_normal = Some(idx)`, send a single `ToolExecute` to `Tool` (forwarding `profile.tool_allowlist` and the turn's `CancellationToken`), write the reply into `results[idx]`, and advance.
-     - **Built-in `SubAgent` call group (all valid items spawned in parallel, bypassing `Tool`, scoped to read-only research)**:
-       1. **Single-layer and allowlist guard**: If the current Run is already a child Run (`parent_run_id.is_some()`), or the parent's `profile.tool_allowlist` does not permit `delegate_task`, do not create a child session; write Tier 1 `ToolNotFound` directly;
+       - If `verdict` is `Allow` (ordinary tool): set `in_flight_normal = Some(idx)`, send a single `ToolExecute` to `Tool` (forwarding `profile.tool_allowlist` and the turn's `CancellationToken`), write the reply into `results[idx]`, and advance;
+       - `files` / `edit` items run the workspace preflight, authorization, and execution pipeline (a sub-session may not add workspace roots: `workspace_add` is denied with `PolicyDenied` when `parent_run_id.is_some()`);
+       - `delegate_hand` items validate the call (single-level guard, `hybrid.hand` configured, allowlist) and spawn a **writable `Hand` child Run** directly inside `Orchestrator`. A `hand` call occupies `in_flight_normal` like any other serial tool, so it never overlaps another serial tool or another `hand` call, but it may overlap in-flight `Eye` children of the same step. At the global `core.max_active_runs` cap a `hand` call fails fast with retryable `SubAgentFailed` instead of queueing; while sibling children are still active it waits for them to settle first;
+     - **Read-only delegation group (`delegate_eye` / `delegate_task`, all valid items spawned in parallel, bypassing `Tool`)**:
+       1. **Single-layer and allowlist guard**: If the current Run is already a child Run (`parent_run_id.is_some()`), or the parent's `profile.tool_allowlist` does not permit delegation (`delegate_eye` or its legacy alias `delegate_task` in hybrid `Brain` sessions; `delegate_task` only in `Standard` sessions), do not create a child session; write Tier 1 `ToolNotFound` directly;
        2. **Local argument validation**: Validate task instruction arguments (e.g., `ToolArguments::Malformed` or missing valid task description); invalid calls write Tier 1 `InvalidToolArgs` directly;
-       3. **Read-only task prompt and tool permissions**: Child Run prompts require read-only research; basic `files` and `shell` are always available, while **`edit` and further delegation are strictly disabled**; its `policy_mode = max_strict(parent.policy_mode, child.policy_mode)`, and other optional tools take the intersection "read-only research baseline ∩ parent `tool_allowlist` ∩ child `tool_allowlist`";
-       4. **Bounded parallel creation and launch of child Runs**: Concurrently send `SessionCreate` to `Session` for valid `SubAgent` items up to `core.max_concurrent_subagents_per_step` (e.g., default `4`, also subject to global `core.max_active_runs`; excess items stay queued in `pending_children` and backfill as child Runs finish) → inherit `root_session_id` and `working_directory`, record `parent_session_id` and `parent_run_id` → fetch/synthesize the restricted `ProfileSnapshot` above → allocate `child_run_id` directly inside `Orchestrator`, register `SessionLocks` and `ActiveRuns[child_run_id]` (setting `parent_link = Some((parent_run_id, slot_idx))`) → broadcast child `RunStarted` and persist task input. Underlying LLM request concurrency and queue limits are managed transparently per Provider by `Model`;
+       3. **Child profile synthesis**: Hybrid runs route `Eye` children to `hybrid.eye` and `Hand` children to `hybrid.hand` (carrying that model's saved thinking effort), inheriting the parent Profile, policy mode, and `max_steps`; `Standard` runs keep the `core.subagent_profile` path with `policy_mode = max_strict(parent.policy_mode, child.policy_mode)`. In every case basic `files` and `shell` stay available, `edit` is stripped for `Eye` children only, **all delegation tools are denied in every child**, and other optional tools take the intersection "role baseline ∩ parent `tool_allowlist` ∩ child `tool_allowlist`" (plus `subagent_profile` when configured);
+       4. **Bounded parallel creation and launch of child Runs**: Concurrently send `SessionCreate` to `Session` for valid `Eye` items up to `core.max_concurrent_subagents_per_step` (e.g., default `4`, also subject to global `core.max_active_runs`; excess items stay queued in `pending_children` and backfill as child Runs finish) → inherit `root_session_id` and `working_directory`, record `parent_session_id` and `parent_run_id` → synthesize the child `ProfileSnapshot` above → allocate `child_run_id` directly inside `Orchestrator`, register `SessionLocks` and `ActiveRuns[child_run_id]` (setting `parent_link = Some((parent_run_id, slot_idx))`, `role = Eye | Hand`, and a fresh `HybridSnapshot` only on root Runs) → broadcast child `RunStarted` and persist task input. Underlying LLM request concurrency and queue limits are managed transparently per Provider by `Model`;
        5. **Bounded parallelism with no total timeout adjustment**: Launching parallel child Runs does not alter any timer parameters of the parent Run; child Runs advance independently while the parent Run waits in memory for child Run finalization (no wall-clock total timeout; long tasks can continue naturally);
        6. **In-memory direct finalization**: Once any child Run reaches its final `SessionCommitStep` `Ack`, completes `SessionFinishRun`, and releases its own lock inside `Orchestrator`, it writes the result directly in memory to the parent `RunState.results[slot_idx]` via `parent_link`—on success, constructing `ToolOutcome::Success` directly from the child Run's in-memory final `assistant_message` text (without re-querying `SessionLoad`); startup or execution failure returns `SubAgentFailed`, and cancellation returns non-retryable `ToolCancelled` preserving the reason in the message.
    - **Coalesced in-place `SessionCommitStep` updates**: Whenever a normal tool finishes or a concurrent child Run finalizes, if `commit_in_flight == false`, immediately issue `SessionCommitStep` (uncompleted slots temporarily hold an incomplete placeholder result with `status = InProgress`—note: do not fill `ToolCancelled`; if a process crash occurs, `Session` converts incomplete placeholders to `ToolInterrupted` and `StepStatus::Interrupted` on restart); if a commit is already in flight, update `results[idx]` in memory and submit the latest coalesced state once the prior `Ack` returns.
@@ -270,6 +273,8 @@ Key transition rules:
    - Upon receiving the `seq` returned by the final `SessionCommitStep`, update `last_usage = Some(step_usage)` and `last_usage_seq = Some(seq)`, broadcast `StepFinished`, increment `step_index += 1`, and initiate the next `ContextAssemble` carrying `expected_seq = seq` and the just-committed `committed_delta` (allowing `Context`'s local cache to append directly without re-issuing `SessionLoad`).
 
 ---
+
+> **Hybrid routing lifecycle**: `Orchestrator` subscribes to `ConfigUpdated`; when it reports a `Hybrid`, `Core`, or `Providers` change, `Orchestrator` pulls `ConfigGetHybrid` and applies the newer revision to its cached `hybrid` snapshot. A root `Run` started while hybrid mode is active receives `role = Brain` and its own copy of that snapshot; children receive `Eye` or `Hand`. Runs already in flight keep the snapshot they started with, so routing changes only affect Runs started afterwards.
 
 `invoke_tool` only accepts extensions already discovered and still authorized in the current session. `PolicyCheck` and `ToolExecute` use the same real name, arguments, and call ID. Persistence retains the original `invoke_tool` call and corresponding result. Invalid targets, nested calls, and direct calls to extension names are rejected before execution.
 

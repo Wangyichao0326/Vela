@@ -1,6 +1,8 @@
 //! Static system prompt construction and token estimation.
 
-use vela_protocol::{ContentPart, ConversationMessage, ToolArguments, ToolOutcome, ToolSchema};
+use vela_protocol::{
+    ContentPart, ConversationMessage, SessionRole, ToolArguments, ToolOutcome, ToolSchema,
+};
 
 use crate::assembler::tools::SelectedTools;
 use crate::cache::CalibrationSnapshot;
@@ -8,7 +10,7 @@ use crate::cache::CalibrationSnapshot;
 /// Builds guidance from frozen native capabilities and the session workspace root.
 pub(crate) fn build_system_prompt(
     profile_system_prompt: &str,
-    is_sub_session: bool,
+    role: SessionRole,
     selected_tools: &SelectedTools,
     workspace_root: &str,
 ) -> String {
@@ -21,10 +23,20 @@ pub(crate) fn build_system_prompt(
     let mut sections = vec![base_prompt.to_owned()];
 
     let has = |name: &str| selected_tools.schemas.iter().any(|t| t.name == name);
-    if is_sub_session {
-        sections.push(SUB_SESSION_GUIDANCE.to_owned());
-    } else if has("delegate_task") {
-        sections.push(MAIN_SESSION_DELEGATION_GUIDANCE.to_owned());
+    match role {
+        SessionRole::Eye => sections.push(SUB_SESSION_GUIDANCE.to_owned()),
+        SessionRole::Hand => sections.push(HAND_SESSION_GUIDANCE.to_owned()),
+        // Guidance follows the delegation tools the profile actually exposes.
+        SessionRole::Brain => match (has("delegate_eye"), has("delegate_hand")) {
+            (true, true) => sections.push(BRAIN_EYE_HAND_GUIDANCE.to_owned()),
+            (true, false) => sections.push(BRAIN_EYE_ONLY_GUIDANCE.to_owned()),
+            (false, true) => sections.push(BRAIN_HAND_ONLY_GUIDANCE.to_owned()),
+            (false, false) => {}
+        },
+        SessionRole::Standard if has("delegate_task") => {
+            sections.push(MAIN_SESSION_DELEGATION_GUIDANCE.to_owned());
+        }
+        SessionRole::Standard => {}
     }
 
     if has("files") {
@@ -167,9 +179,52 @@ const MAIN_SESSION_DELEGATION_GUIDANCE: &str = "\
 ## SubAgent Delegation
 - For broad multi-file searches or parallel independent read-only investigations, prefer `delegate_task` with self-contained instructions (target paths, constraints, and expected summary format) to keep main context clean.";
 
+const BRAIN_EYE_HAND_GUIDANCE: &str = "\
+## Hybrid Delegation (Brain)
+You are the **Brain**: planner, orchestrator, and reviewer. Delegate execution by default instead of doing routine work yourself. Your direct `files`, `edit`, and `shell` tools are reserve tools for quick checks and fallback.
+
+- **Research & reading → `delegate_eye`** (read-only, parallel): For exploring code, searching symbols, reading files, or inspecting logs/git history, delegate to `delegate_eye`. Batch independent read-only lookups in parallel in one turn.
+- **Changes & commands → `delegate_hand`** (read/write, serial): For edits, refactors, creating files, running builds/tests, or mutating commands, delegate to `delegate_hand`. Keep each task cohesive and self-contained; hand calls run one at a time in call order and never overlap each other.
+- **Use direct tools only when**:
+  1. Doing a small quick check to verify a delegate's report before deciding;
+  2. Making a trivial one-line fix where spawning a delegate costs more round-trips than doing it directly;
+  3. Taking over as a fallback after `delegate_hand` stalls or fails on the same issue (typically after 2 attempts) or encounters ambiguity it cannot resolve.
+- **Writing briefs (delegates have no prior conversation history)**:
+  - For `delegate_eye`: state the exact question, target paths/scope, and what evidence to return (paths, line ranges, key symbols, `[version=...]` tags when edits will follow, and open uncertainties).
+  - For `delegate_hand`: state the goal, exact target paths (include relevant facts/`[version=...]` tags from `eye`), constraints (no unrelated refactors), concrete verification command(s), and required report (changed files, summary, verification output, blockers).
+- **Review honestly**: Base your final answer on actual evidence returned by delegates (paths, diffs, command output). If a report is vague or misses verification, send a targeted follow-up or verify directly. Never claim unverified work succeeded.";
+
+const BRAIN_EYE_ONLY_GUIDANCE: &str = "\
+## Hybrid Delegation (Brain + Eye)
+You are the **Brain** (planner, reviewer, and implementer) with a dedicated read-only **Eye** delegate (`delegate_eye`). No `delegate_hand` is exposed in this session.
+
+- **Research & reading → `delegate_eye`** (read-only, parallel): Delegate code exploration, symbol searches, multi-file reading, and read-only lookups to `delegate_eye`. Batch independent lookups in parallel in one turn.
+- **Changes & commands → direct tools**: Handle edits, builds, tests, and mutating commands directly with `edit` and `shell`. Use `files` directly only for quick targeted checks or verifying `delegate_eye`'s findings.
+- **Writing briefs (no prior history)**: State the exact question, target paths/scope, and expected evidence (paths, line ranges, key symbols, `[version=...]` tags when you plan to edit, and open uncertainties).";
+
+const BRAIN_HAND_ONLY_GUIDANCE: &str = "\
+## Hybrid Delegation (Brain + Hand)
+You are the **Brain** (planner, reviewer, and researcher) with a dedicated writable **Hand** delegate (`delegate_hand`). No `delegate_eye` is exposed in this session; read and research directly with `files`.
+
+- **Changes & commands → `delegate_hand`** (read/write, serial): For edits, refactors, creating files, running builds/tests, or mutating commands, delegate to `delegate_hand`. Keep each task cohesive and self-contained; hand calls run one at a time in call order and never overlap each other.
+- **Use direct tools only when**:
+  1. Doing a small quick check to verify a delegate's report before deciding;
+  2. Making a trivial one-line fix where spawning a delegate costs more round-trips than doing it directly;
+  3. Taking over as a fallback after `delegate_hand` stalls or fails on the same issue (typically after 2 attempts) or encounters ambiguity it cannot resolve.
+- **Writing briefs (delegates have no prior conversation history)**: state the goal, exact target paths (include facts and `[version=...]` tags you read directly), constraints (no unrelated refactors), concrete verification command(s), and required report (changed files, summary, verification output, blockers).
+- **Review honestly**: Base your final answer on actual evidence returned by the delegate (paths, diffs, command output). If a report is vague or misses verification, send a targeted follow-up or verify directly. Never claim unverified work succeeded.";
+
 const SUB_SESSION_GUIDANCE: &str = "\
 ## Sub-Session Focus
-- You are running in a focused read-only research sub-session. Keep shell commands read-only, do not modify files or external state, stay scoped to the delegated objective, and return concise, factual findings.";
+- You are running in a focused read-only research sub-session. Keep shell commands read-only, do not modify files or external state, and stay scoped to the delegated objective.
+- Return concise, evidence-backed findings: exact file paths, line ranges, key symbols/signatures, `[version=...]` tags when follow-up edits are likely, and explicit unknowns. Do not dump raw whole files unless asked.";
+
+const HAND_SESSION_GUIDANCE: &str = "\
+## Sub-Session Execution (Hand)
+- You are running in a focused execution sub-session with `files`, `edit`, and `shell` access. You have no prior conversation history and cannot delegate further.
+- Stay strictly within the delegated scope; do not perform unrelated refactors. Read files before editing and pass `[version=...]` tags. Run the requested verification command(s) (or explain why you could not).
+- If the brief is ambiguous or blocked in a way that expands scope, stop and report clearly instead of guessing.
+- Report honestly with four items: (1) files changed (or `none`); (2) concise summary of changes; (3) verification command(s) run and exact pass/fail outcome; (4) blockers, failures, or remaining work. Never hide failures.";
 
 const FILE_ACCESS_GUIDANCE: &str = "\
 ## File Access
@@ -210,16 +265,79 @@ mod tests {
     fn uses_configured_prompt_or_falls_back_to_the_default() {
         let tools = SelectedTools::default();
         assert_eq!(
-            build_system_prompt(" ", false, &tools, "/workspace"),
+            build_system_prompt(" ", SessionRole::Standard, &tools, "/workspace"),
             DEFAULT_SYSTEM_PROMPT.trim()
         );
         assert_eq!(
-            build_system_prompt(" custom ", false, &tools, "/workspace"),
+            build_system_prompt(" custom ", SessionRole::Standard, &tools, "/workspace"),
             "custom"
         );
         assert!(
-            build_system_prompt("custom", true, &tools, "/workspace").contains("Sub-Session Focus")
+            build_system_prompt("custom", SessionRole::Eye, &tools, "/workspace")
+                .contains("Sub-Session Focus")
         );
+        assert!(
+            build_system_prompt("custom", SessionRole::Hand, &tools, "/workspace")
+                .contains("Sub-Session Execution (Hand)")
+        );
+    }
+
+    fn tools(names: &[&str]) -> SelectedTools {
+        SelectedTools {
+            schemas: names
+                .iter()
+                .map(|name| ToolSchema {
+                    name: (*name).to_owned(),
+                    description: String::new(),
+                    parameters_schema: vela_protocol::JsonSchema::new(serde_json::json!({})),
+                })
+                .collect(),
+            allow_hosted_web_search: false,
+        }
+    }
+
+    #[test]
+    fn brain_guidance_follows_exposed_delegation_tools() {
+        let both = build_system_prompt(
+            "custom",
+            SessionRole::Brain,
+            &tools(&["files", "edit", "shell", "delegate_eye", "delegate_hand"]),
+            "/workspace",
+        );
+        assert!(both.contains("## Hybrid Delegation (Brain)\n"), "{both}");
+
+        let eye_only = build_system_prompt(
+            "custom",
+            SessionRole::Brain,
+            &tools(&["files", "edit", "shell", "delegate_eye"]),
+            "/workspace",
+        );
+        assert!(eye_only.contains("Brain + Eye"), "{eye_only}");
+        assert!(
+            !eye_only.contains("Changes & commands → `delegate_hand`"),
+            "{eye_only}"
+        );
+
+        // A profile that hides `delegate_eye` must not be told to call it.
+        let hand_only = build_system_prompt(
+            "custom",
+            SessionRole::Brain,
+            &tools(&["files", "edit", "shell", "delegate_hand"]),
+            "/workspace",
+        );
+        assert!(hand_only.contains("Brain + Hand"), "{hand_only}");
+        assert!(
+            !hand_only.contains("Research & reading → `delegate_eye`"),
+            "{hand_only}"
+        );
+
+        let none = build_system_prompt(
+            "custom",
+            SessionRole::Brain,
+            &tools(&["files", "edit", "shell"]),
+            "/workspace",
+        );
+        assert!(!none.contains("Hybrid Delegation"), "{none}");
     }
 
     #[test]
@@ -232,12 +350,17 @@ mod tests {
             }],
             allow_hosted_web_search: false,
         };
-        let prompt = build_system_prompt("custom", false, &tools, "/workspace");
+        let prompt = build_system_prompt("custom", SessionRole::Standard, &tools, "/workspace");
         assert!(prompt.contains("## Editing files"), "{prompt}");
         // The create form never overwrites, so the guidance has to name the version and the
         // read-before-write route that supplies it.
         assert!(prompt.contains("[version=...]"), "{prompt}");
-        let without = build_system_prompt("custom", false, &SelectedTools::default(), "/workspace");
+        let without = build_system_prompt(
+            "custom",
+            SessionRole::Standard,
+            &SelectedTools::default(),
+            "/workspace",
+        );
         assert!(!without.contains("## Editing files"), "{without}");
     }
 }

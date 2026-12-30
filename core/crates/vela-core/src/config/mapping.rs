@@ -96,6 +96,7 @@ fn map_orchestrator_config(state: &ConfigState) -> OrchestratorModuleConfig {
         max_concurrent_subagents_per_step: state.core.max_concurrent_subagents_per_step,
         max_active_runs: state.core.max_active_runs,
         subagent_profile: state.core.subagent_profile.clone(),
+        hybrid: state.hybrid.clone(),
         ..OrchestratorModuleConfig::default()
     }
 }

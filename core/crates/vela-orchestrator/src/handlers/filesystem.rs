@@ -72,8 +72,8 @@ pub(super) fn register(
             return;
         };
         if plan.workspace_add().is_some() {
-            let scope = scope(run);
-            add_workspace_root(ctx, pending, &plan, &scope, permit);
+            let has_parent = run.parent_run_id.is_some();
+            authorize_workspace_add(ctx, pending, &plan, permit, has_parent);
             return;
         }
         pending.revoked = Some(permit.revocation());
@@ -99,6 +99,31 @@ pub(super) fn register(
         }
     });
     Ok(())
+}
+
+fn authorize_workspace_add(
+    ctx: &mut Context,
+    pending: PendingFilesystem,
+    plan: &FilesystemPlan,
+    permit: FilesystemPermit,
+    has_parent: bool,
+) {
+    if has_parent {
+        fail(
+            ctx,
+            pending,
+            Ok(ModelFacingError::policy_denied(
+                "sub-sessions cannot add workspace roots",
+            )),
+        );
+        return;
+    }
+    let Some(run) = current_run(&ctx.state, &pending.trace) else {
+        fail(ctx, pending, Ok(stale_filesystem()));
+        return;
+    };
+    let run_scope = scope(run);
+    add_workspace_root(ctx, pending, plan, &run_scope, permit);
 }
 
 fn add_workspace_root(

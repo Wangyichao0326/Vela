@@ -567,6 +567,8 @@ fn send_assemble(
                 last_usage: None,
                 last_usage_seq: None,
                 is_final_step: false,
+                role: vela_protocol::SessionRole::Standard,
+                has_hand: false,
                 cancellation: CancellationToken::new(),
             },
         ),
@@ -657,22 +659,16 @@ fn priority_run_cancel_notice_aborts_compaction() -> Result<(), Box<dyn Error>> 
     )])));
 
     let (tok_tx, tok_rx) = mpsc::channel();
-    spawn_mocks(
-        &mut runtime,
-        MockControl {
-            sessions,
-            cfg: Arc::new(Mutex::new(overflow_config())),
-            generate_calls: Arc::new(AtomicUsize::new(0)),
-            hold_generate: Arc::new(AtomicBool::new(true)),
-            held_token_tx: Some(tok_tx),
-        },
-        1_200,
-    )?;
-    let ctx_handle = spawn_context_module(
-        &mut runtime,
-        ContextModuleConfig::default(),
-        overflow_config(),
-    )?;
+    let cfg = overflow_config();
+    let ctrl = MockControl {
+        sessions,
+        cfg: Arc::new(Mutex::new(cfg.clone())),
+        generate_calls: Arc::new(AtomicUsize::new(0)),
+        hold_generate: Arc::new(AtomicBool::new(true)),
+        held_token_tx: Some(tok_tx),
+    };
+    spawn_mocks(&mut runtime, ctrl, 1_200)?;
+    let ctx_handle = spawn_context_module(&mut runtime, ContextModuleConfig::default(), cfg)?;
 
     let bus = runtime.bus();
     let cancel_run = rid("run-cancel-me");
@@ -692,6 +688,8 @@ fn priority_run_cancel_notice_aborts_compaction() -> Result<(), Box<dyn Error>> 
                     last_usage: None,
                     last_usage_seq: None,
                     is_final_step: false,
+                    role: vela_protocol::SessionRole::Standard,
+                    has_hand: false,
                     cancellation: CancellationToken::new(),
                 },
             ),

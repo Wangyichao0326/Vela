@@ -209,6 +209,29 @@ mod tests {
     }
 }
 
+/// Role determining a session's delegation tools, permission shell, and prompt framing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRole {
+    /// Regular single-model session (or legacy read-only child session when `child == true`).
+    #[default]
+    Standard,
+    /// Hybrid-mode main session orchestrating `eye` (and optionally `hand`).
+    Brain,
+    /// Read-only research sub-session (`delegate_eye` or legacy `delegate_task`).
+    Eye,
+    /// Writable execution sub-session (`delegate_hand`).
+    Hand,
+}
+
+impl SessionRole {
+    /// Returns `true` for single-level child sub-sessions (`Eye` or `Hand`).
+    #[must_use]
+    pub const fn is_child(self) -> bool {
+        matches!(self, Self::Eye | Self::Hand)
+    }
+}
+
 /// Reason a run transitioned to [`RunStatus::Cancelled`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CancelReason {

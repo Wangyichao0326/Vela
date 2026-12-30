@@ -6,8 +6,8 @@ use vela_bus::{
     BusHandle, DeliveryLane, DispatchTable, MailboxSender, ModuleContext, ModuleId, ReplyHandle,
 };
 use vela_protocol::contracts::config::{
-    ConfigGetContextConfig, ConfigGetModels, ConfigGetPolicyRules, ConfigGetProfile,
-    ConfigGetProviders, ConfigGetSkillDirs, ConfigListProfiles,
+    ConfigGetContextConfig, ConfigGetHybrid, ConfigGetModels, ConfigGetPolicyRules,
+    ConfigGetProfile, ConfigGetProviders, ConfigGetSkillDirs, ConfigListProfiles,
 };
 use vela_protocol::contracts::mcp::ConfigGetMcpServers;
 use vela_protocol::{BusError, ProfileSnapshot, SystemError};
@@ -85,6 +85,12 @@ pub(super) fn register(
     )?;
     table.on_command::<ConfigGetContextConfig>(op_get_context, |ctx, _env, reply| {
         reply.reply(Ok(ctx.state.snapshot.context.clone()));
+    });
+
+    let op_get_hybrid =
+        bus.register_command::<ConfigGetHybrid>(module_id, mailbox.clone(), DeliveryLane::Normal)?;
+    table.on_command::<ConfigGetHybrid>(op_get_hybrid, |ctx, _env, reply| {
+        reply.reply(Ok(ctx.state.snapshot.hybrid.clone()));
     });
 
     Ok(())

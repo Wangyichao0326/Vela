@@ -178,17 +178,19 @@ impl GlobalFiles {
         let catalog: PresetFile = self.presets.parse()?;
         let mut saved: SavedState = self.state.parse()?;
         let configured = main.core.clone();
+        let configured_hybrid = main.hybrid.clone();
         let mut merged = merge_global_layer(
             main,
             accounts.providers,
             catalog.models.presets,
             self.core.path.parent(),
         )?;
-        saved.apply(&mut merged, &configured);
+        saved.apply(&mut merged, &configured, configured_hybrid.as_ref());
         Ok(GlobalLayer {
             merged,
             saved,
             configured,
+            configured_hybrid,
         })
     }
 }
@@ -197,6 +199,7 @@ pub(crate) struct GlobalLayer {
     pub merged: MergedConfig,
     pub saved: SavedState,
     pub configured: RawCoreConfig,
+    pub configured_hybrid: Option<crate::pipeline::raw::RawHybridConfig>,
 }
 
 #[cfg(test)]

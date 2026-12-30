@@ -65,17 +65,17 @@ flowchart LR
 
 | 文件 | 内容 | 写入方式 |
 |---|---|---|
-| `core.toml` | `[core]`、个人 `[profiles.*]`、权限规则、搜索、工具、会话和 `[models]` 的自动更新选项 | 手动编辑或用 `/policy` 修改全局权限模式。删除供应商或新增同名模型时，Vela 会按需修正受影响的模型引用 |
+| `core.toml` | `[core]`、个人 `[profiles.*]`、权限规则、搜索、混合委派路由（`[hybrid]`）、工具、会话和 `[models]` 的自动更新选项 | 手动编辑或用 `/policy` 修改全局权限模式。删除供应商或新增同名模型时，Vela 会按需修正受影响的模型引用 |
 | `providers.toml` | `[providers.<实例名>]`，包括启用的模型和凭据来源 | 手动编辑或通过 `/provider` 管理 |
 | `presets.toml` | `[[models.presets]]` 候选模板 | 仅在定制候选目录时手动创建，不能设置密钥 |
-| `state.toml` | 上次选择的模型、逐模型思考强度、Vela 生成的 Profile 及其路由 | Vela 自动维护。文件中不保存供应商密钥 |
+| `state.toml` | 上次选择的模型、逐模型思考强度、混合角色覆盖、Vela 生成的 Profile 及其路由 | Vela 自动维护。文件中不保存供应商密钥 |
 | `cache/models.dev.json` 或 `cache/providers-*.json` | 远端元数据、检查时间和可选的签名预设 | 自动更新或手动刷新 |
 
 `--core-config` 和 `VELA_CORE_CONFIG` 指定的主文件必须存在。若名称为 `core.toml`，配套文件采用上表的同目录路径。自定义文件名会保留完整前缀，例如 `work.toml` 对应 `work.toml.providers.toml`、`work.toml.presets.toml` 和 `work.toml.state.toml`。配套文件均可缺省。`--ignore-config` 启动时跳过这些 TOML 文件。
 
 全局权限模式只保存在 `core.toml` 的 `[core]` 表中。用 `/policy` 切换模式会直接更新 `policy_mode`，重复选择已保存的值不会写文件。若未设置全局模式，则使用各 Profile 的权限模式。
 
-模型选择在重启后保留。手动改变 `core.default_model` 或 `core.default_profile` 后，先前基于其他默认值保存的模型选择不再生效。项目配置、环境变量和启动参数仍按原层级合并。移走 `state.toml` 后重启会重置模型选择、思考强度和自动生成的 Profile，全局权限模式保持不变。
+模型选择在重启后保留。手动改变 `core.default_model` 或 `core.default_profile` 后，先前基于其他默认值保存的模型选择不再生效。项目配置、环境变量和启动参数仍按原层级合并。移走 `state.toml` 后重启会重置模型选择、思考强度和自动生成的 Profile，全局权限模式保持不变。保存的混合角色覆盖遵守同样的基准规则：每条覆盖都记录它保存时的 `core.toml` `[hybrid]` 取值，改动或删除该取值后覆盖随之失效。
 
 每个文件只接受上表中列出的配置。运行 `vela --check-config` 可检查字段和文件位置。校验失败时，Vela 不会改写文件。
 
@@ -85,7 +85,7 @@ flowchart LR
 
 为避免打开第三方代码仓库时被恶意 `.vela/core.toml` 越权提权或盗取凭据，合并第 3 层时强制执行以下三条校验规则——**任一违反均直接判定为配置校验失败并报错（附带字段路径），不静默忽略**：
 
-1. **供应商、全局策略与扩展由用户管理**。项目配置禁止定义 `[providers]`（该节仅属于用户全局 `providers.toml`）、`[models]`、`[web_search]`、`core.policy_mode`、`extensions.skill_dirs` 及 `extensions.mcp_servers`，可通过 `core.default_model` 选择已有模型。
+1. **供应商、全局策略与扩展由用户管理**。项目配置禁止定义 `[providers]`（该节仅属于用户全局 `providers.toml`）、`[models]`、`[web_search]`、`[hybrid]`、`core.policy_mode`、`extensions.skill_dirs` 及 `extensions.mcp_servers`，可通过 `core.default_model` 选择已有模型。
 2. **`PolicyMode` 只能收紧，不能放宽**：
    - 严格度排序为：`Interactive`（最严） > `WorkspaceAuto` > `FullAuto`（最宽）。
    - 若项目级配置为某 Profile（或全局默认策略）指定的 `PolicyMode` 宽松于用户全局有效值（如全局为 `Interactive`，项目写为 `FullAuto`），直接校验拒绝。
@@ -159,6 +159,7 @@ ConfigState
 ├── session: SessionConfig                     // 供 Session 使用（存储后端类型、目录路径等）
 ├── gateway: GatewayConfig                     // 供 Gateway 使用（监听地址、单帧上限等）
 ├── web_search: WebSearchConfig                // 供 Tool/Model 使用（托管/工具搜索模式与路由）
+├── hybrid: HybridSnapshot                     // 供 Orchestrator 使用（解析后的 brain/eye/hand 路由与逐角色思考强度）
 └── extensions: ExtensionsConfig               // 技能目录（skill_dirs）、MCP 服务声明与工具超时（default 30_000ms / max 7_200_000ms）
 ```
 
@@ -313,6 +314,29 @@ timeout_ms = 60000
 
 每次工具调用会把查询词发给搜索模型，产生独立的模型请求和费用。默认策略下，`Interactive` 和 `WorkspaceAuto` 会请求确认，`FullAuto` 可自动执行。可用 `tool:web_search` 设置显式允许或拒绝规则。切回 `hosted` 或 `off` 时只需保留 `mode` 字段。
 
+#### 混合多模型委派
+
+`[hybrid]` 只存在于用户全局 `core.toml`；项目配置声明它会直接校验失败。混合模式没有单独开关，只要配置了 `eye` 或 `hand` 即激活：
+
+```toml
+# core.toml
+[hybrid]
+brain = "work/gpt-6.3-astra"    # 可选：主会话模型
+hand = "work/gpt-6.3-astra"     # 可选：可写执行委派（delegate_hand）
+# eye = "cloud/deepseek-flash"  # 可选：只读研究委派（delegate_eye）
+```
+
+| 字段 | 角色 | 说明 |
+|---|---|---|
+| `brain` | 主会话模型（`Brain`） | 可选。优先于 `core.default_model`，除非默认模型已由更高优先级来源显式选定：CLI `--model`、选择器保存的选择，或工作区 `.vela/core.toml` 的 `core.default_model` |
+| `eye` | 只读研究委派（`delegate_eye`） | 配了 `hand` 而省略 `eye` 时，复用 `hand` 模型并以只读 shell 运行（`eye_reuses_hand`） |
+| `hand` | 可写执行委派（`delegate_hand`） | 相对于父会话自身的串行工具逐个按调用顺序执行；可与并行的 `eye` 子会话重叠（见 [orchestrator.zh.md](orchestrator.zh.md)） |
+
+- 取值格式为 `provider/model`，必须解析到已配置且 `tool_calling = true` 的模型；路由无效或不存在时校验失败并报出对应字段路径（`hybrid.brain`、`hybrid.eye` 或 `hybrid.hand`）。
+- 角色沿用其目标模型在 `state.toml` `[thinking_efforts]` 中保存的思考强度。
+- 从模型菜单保存的角色覆盖（`ModelConfigEdit::SetDelegateRole`）存放在 `state.toml`，并记录保存时的 `core.toml` 基准值。修改该基准值、清空角色或删除供应商时，覆盖会失效或随之重绑；指向已不存在模型的覆盖回退到 `core.toml` 取值。把角色设为 `core.toml` 已声明的同一路由时不会写入覆盖。
+- `ConfigState.hybrid` 持有解析后的路由（`HybridSnapshot`）；`ConfigGetHybrid` 与 `ConfiguredModels.hybrid` 以不含凭据的 `provider/model` 字符串向前端暴露同样的信息。
+
 #### 自定义候选模板
 
 在 `presets.toml` 中添加的 `[[models.presets]]` 只影响添加模型时的候选项。按供应商 ID 和完整模型 ID 匹配，用户字段优先于远端元数据和内置值。数组整体替换，`hidden = true` 隐藏对应条目。更换协议策略后，内置模型列表不再继承，远端候选按本地新策略解析。
@@ -457,7 +481,7 @@ ConfigGetProviders (Command)
 
 `ConfigGetModels` 返回不含凭据的 `ConfiguredModels`，包含供应商实例、预设关联、模型路由、Profile、全局权限模式、候选模板和同步状态。TUI 订阅 `VelaCore::watch_preset_changes()` 获取变化信号，统一通过该命令读取数据。
 
-`ConfigEditModels` 携带 `ConfiguredModels.revision` 和 `ModelConfigEdit`。仅切换全局权限模式时，已打开的模型菜单仍可保存。供应商、Profile 或默认 Profile 发生变化后，Config 会拒绝基于旧版本的编辑。TUI 自动刷新模型列表，等待用户确认后再提交。添加预设模型时，`AddPresetModels` 还携带模板内容版本和所选模型 ID。Config 检查版本、解析规格、校验完整的候选配置并检查磁盘文件是否发生变化。只替换有改动的文件，每个文件通过同目录临时文件原子替换。跨文件保存中途出错时，尝试回滚已替换且未被其他进程改动的文件。保存成功后返回更新的模型视图。
+`ConfigEditModels` 携带 `ConfiguredModels.revision` 和 `ModelConfigEdit`。仅切换全局权限模式时，已打开的模型菜单仍可保存。供应商、Profile 或默认 Profile 发生变化后，Config 会拒绝基于旧版本的编辑。TUI 自动刷新模型列表，等待用户确认后再提交。`SetDelegateRole` 用于分配或清除混合角色（`eye` / `hand`），并拒绝不支持工具调用的模型。添加预设模型时，`AddPresetModels` 还携带模板内容版本和所选模型 ID。Config 检查版本、解析规格、校验完整的候选配置并检查磁盘文件是否发生变化。只替换有改动的文件，每个文件通过同目录临时文件原子替换。跨文件保存中途出错时，尝试回滚已替换且未被其他进程改动的文件。保存成功后返回更新的模型视图。
 
 `ConfigRefreshPresets` 立即联网检查并返回 `PresetSyncStatus`。`ConfigReload` 重读本地配置和缓存。只有候选模板内容变化时才递增 `ModelPresets.revision`。仅候选项或检查状态变化时，运行配置版本保持不变。若已启用的模型能力、协议或地址变化，运行配置版本递增并广播 `ConfigUpdated`。
 
@@ -487,7 +511,7 @@ ConfigReload (Command)
 
 #### 分区只读拉取与运行期策略切换
 
-- **分区只读拉取**：`ConfigGetPolicyRules`、`ConfigGetContextConfig`、`ConfigGetSkillDirs`、`ConfigGetMcpServers` 分别供 `Policy`、`Context`、`Skill`、`MCP` 在收到 `ConfigUpdated` 或检测到 `config_revision` 落后时按需拉取各自所需分区快照，彼此不耦合。
+- **分区只读拉取**：`ConfigGetPolicyRules`、`ConfigGetContextConfig`、`ConfigGetHybrid`、`ConfigGetSkillDirs`、`ConfigGetMcpServers` 分别供 `Policy`、`Context`、`Orchestrator`、`Skill`、`MCP` 在收到 `ConfigUpdated` 或检测到 `config_revision` 落后时按需拉取各自所需分区快照，彼此不耦合。`ConfigGetHybrid` 返回新 `Run` 启动时用来分配 `Brain` / `Eye` / `Hand` 角色的 `HybridSnapshot`。
 - **`ConfigSetPolicyMode`**：由控制面/编排器发起，热更新用户级 `core.policy_mode` 并广播 `GlobalPolicyMode` 事件。
 
 #### 控制面消息响应
@@ -504,7 +528,7 @@ ConfigReload (Command)
 | **`GlobalPolicyMode`** | `mode: Option<PolicyMode>` | `core.policy_mode` 通过配置变更或运行时切换后广播 |
 
 其中 `ConfigSection` 枚举覆盖：
-`Core` | `Providers` | `Profiles` | `Policy` | `Context` | `Gateway` | `Extensions`
+`Core` | `Providers` | `Profiles` | `Policy` | `Context` | `Gateway` | `Extensions` | `Hybrid`
 
 > **热更新语义边界与 `revision` 对账自愈**：正在进行中的 `Run` 依据 [architecture.md](../architecture.zh.md#L199) 保持启动时拿到的 `ProfileSnapshot` 不变；新发起的 `Run` 立即使用最新配置。`Model`、`Policy`、`Context` 除了订阅 `ConfigUpdated` 主动拉取外，还会在收到新 `Run` 的指令时比对随 `ProfileSnapshot` 透传的 `config_revision`——若本地缓存的 `revision` 落后（即使此前 `ConfigUpdated` 事件丢失），立即触发一次按需拉取，确保最终收敛到最新版本。
 
@@ -522,7 +546,8 @@ ConfigReload (Command)
    - `core.default_profile` 必须存在于 `profiles` 中；
    - 每个 `Profile` 指定的 `model_id`（若含 `:provider_name` 后缀）所指向的 Provider 及对应模型必须已在 `providers` 中定义，避免等到用户发起对话时才发现配错了名字；
    - 若 `Profile` 在 `model_options.thinking_effort` 中显式指定了思考强度，目标模型必须支持思考，且当 `supported_efforts` 非空时必须包含该档位。`off` 始终要求列表中明确包含该选项。
-   - 指定了 `system_prompt_file` 的 Profile 必须能成功读取到合法 UTF-8 文本。
+   - 指定了 `system_prompt_file` 的 Profile 必须能成功读取到合法 UTF-8 文本；
+   - `[hybrid]` 的每个路由（`brain` / `eye` / `hand`）必须解析到已配置且 `tool_calling = true` 的模型。仅配置 `brain` 只改写默认模型；配置了 `eye` 或 `hand` 才会激活混合委派。
 4. **初始快照注入**：将经过校验的初始配置直接注入 `Model`、`Policy`、`Session`、`Gateway` 等模块的构造器，确保系统拉起即处于一致状态。
 
 ### 6.2 `ProfileId` 解析与默认回退规则

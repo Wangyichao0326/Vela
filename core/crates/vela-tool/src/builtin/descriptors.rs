@@ -5,76 +5,95 @@ use serde_json::json;
 use vela_protocol::contracts::tool::{READ_SKILL_PAGE, ToolDescriptorSummary, ToolExecutionMode};
 use vela_protocol::{JsonSchema, ToolExposure, ToolRiskLevel, ToolSchema};
 
+fn core_descriptor(
+    schema: ToolSchema,
+    risk_level: ToolRiskLevel,
+    mode: ToolExecutionMode,
+    main_session_only: bool,
+) -> ToolDescriptorSummary {
+    ToolDescriptorSummary {
+        registration_id: 0,
+        schema,
+        risk_level,
+        exposure: ToolExposure::Core,
+        mode,
+        main_session_only,
+    }
+}
+
 /// Returns all built-in non-Mode-A tool descriptors owned by `Tool`.
 pub(crate) fn registrations() -> Vec<ToolDescriptorSummary> {
     let mut items = Vec::new();
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
-        items.push(ToolDescriptorSummary {
-            registration_id: 0,
-            schema: filesystem_schema(),
-            risk_level: ToolRiskLevel::ReadOnly,
-            exposure: ToolExposure::Core,
-            mode: ToolExecutionMode::FilesystemPlan,
-            main_session_only: false,
-        });
-        items.push(ToolDescriptorSummary {
-            registration_id: 0,
-            schema: edit_schema(),
-            risk_level: ToolRiskLevel::Mutating,
-            exposure: ToolExposure::Core,
-            mode: ToolExecutionMode::FilesystemPlan,
-            main_session_only: true,
-        });
+        items.push(core_descriptor(
+            filesystem_schema(),
+            ToolRiskLevel::ReadOnly,
+            ToolExecutionMode::FilesystemPlan,
+            false,
+        ));
+        items.push(core_descriptor(
+            edit_schema(),
+            ToolRiskLevel::Mutating,
+            ToolExecutionMode::FilesystemPlan,
+            true,
+        ));
     }
-    items.push(ToolDescriptorSummary {
-        registration_id: 0,
-        schema: ToolSchema {
-            name: vela_protocol::contracts::tool::INVOKE_TOOL.into(),
-            description: "Invoke one discovered extension by its exact name. Supply an arguments object matching its current schema. Built-ins are called directly.".into(),
-            parameters_schema: JsonSchema::new(json!({
-                "type":"object", "additionalProperties":false,
-                "required":["name","arguments"],
-                "properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"}}
-            })),
+    let invoke_schema = ToolSchema {
+        name: vela_protocol::contracts::tool::INVOKE_TOOL.into(),
+        description: "Invoke one discovered extension by its exact name. Supply an arguments object matching its current schema. Built-ins are called directly.".into(),
+        parameters_schema: JsonSchema::new(json!({
+            "type":"object", "additionalProperties":false,
+            "required":["name","arguments"],
+            "properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"}}
+        })),
+    };
+    items.extend([
+        core_descriptor(
+            invoke_schema,
+            ToolRiskLevel::Mutating,
+            ToolExecutionMode::OrchestratorBuiltin,
+            false,
+        ),
+        core_descriptor(
+            delegate_task_schema(),
+            ToolRiskLevel::ReadOnly,
+            ToolExecutionMode::OrchestratorBuiltin,
+            true,
+        ),
+        core_descriptor(
+            delegate_eye_schema(),
+            ToolRiskLevel::ReadOnly,
+            ToolExecutionMode::OrchestratorBuiltin,
+            true,
+        ),
+        core_descriptor(
+            delegate_hand_schema(),
+            ToolRiskLevel::Mutating,
+            ToolExecutionMode::OrchestratorBuiltin,
+            true,
+        ),
+        core_descriptor(
+            discover_skills_schema(),
+            ToolRiskLevel::ReadOnly,
+            ToolExecutionMode::OrchestratorBuiltin,
+            false,
+        ),
+        core_descriptor(
+            activate_skill_schema(),
+            ToolRiskLevel::ReadOnly,
+            ToolExecutionMode::OrchestratorBuiltin,
+            false,
+        ),
+        ToolDescriptorSummary {
+            registration_id: 0,
+            schema: read_skill_page_schema(),
+            risk_level: ToolRiskLevel::ReadOnly,
+            exposure: ToolExposure::InternalOnly,
+            mode: ToolExecutionMode::Internal,
+            main_session_only: false,
         },
-        risk_level: ToolRiskLevel::Mutating,
-        exposure: ToolExposure::Core,
-        mode: ToolExecutionMode::OrchestratorBuiltin,
-        main_session_only: false,
-    });
-    items.push(ToolDescriptorSummary {
-        registration_id: 0,
-        schema: delegate_task_schema(),
-        risk_level: ToolRiskLevel::ReadOnly,
-        exposure: ToolExposure::Core,
-        mode: ToolExecutionMode::OrchestratorBuiltin,
-        main_session_only: true,
-    });
-    items.push(ToolDescriptorSummary {
-        registration_id: 0,
-        schema: discover_skills_schema(),
-        risk_level: ToolRiskLevel::ReadOnly,
-        exposure: ToolExposure::Core,
-        mode: ToolExecutionMode::OrchestratorBuiltin,
-        main_session_only: false,
-    });
-    items.push(ToolDescriptorSummary {
-        registration_id: 0,
-        schema: activate_skill_schema(),
-        risk_level: ToolRiskLevel::ReadOnly,
-        exposure: ToolExposure::Core,
-        mode: ToolExecutionMode::OrchestratorBuiltin,
-        main_session_only: false,
-    });
-    items.push(ToolDescriptorSummary {
-        registration_id: 0,
-        schema: read_skill_page_schema(),
-        risk_level: ToolRiskLevel::ReadOnly,
-        exposure: ToolExposure::InternalOnly,
-        mode: ToolExecutionMode::Internal,
-        main_session_only: false,
-    });
+    ]);
     items
 }
 
@@ -279,7 +298,7 @@ fn filesystem_schema() -> ToolSchema {
 
 fn delegate_task_schema() -> ToolSchema {
     ToolSchema {
-        name: "delegate_task".to_owned(),
+        name: vela_protocol::contracts::tool::DELEGATE_TASK.to_owned(),
         description: concat!(
             "Delegate a self-contained research or investigation task to a single-level sub-agent ",
             "(file editing and nested delegation are disabled, shell use must stay read-only, and it has no prior conversation history). ",
@@ -287,18 +306,54 @@ fn delegate_task_schema() -> ToolSchema {
             "and expected output format."
         )
         .to_owned(),
-        parameters_schema: JsonSchema::new(json!({
-            "type": "object",
-            "properties": {
-                "task": {
-                    "type": "string",
-                    "description": "Self-contained read-only research instruction including target paths, scope/constraints, and expected summary format."
-                }
-            },
-            "required": ["task"],
-            "additionalProperties": false
-        })),
+        parameters_schema: delegate_task_parameters(
+            "Self-contained read-only research instruction including target paths, scope/constraints, and expected summary format.",
+        ),
     }
+}
+
+fn delegate_eye_schema() -> ToolSchema {
+    ToolSchema {
+        name: vela_protocol::contracts::tool::DELEGATE_EYE.to_owned(),
+        description: concat!(
+            "Default tool for read-only research, file reading, code search, and inspection in hybrid mode. ",
+            "Delegates a self-contained task to a fast read-only sub-agent (runs in parallel when multiple are called together; ",
+            "editing and nested delegation are disabled, shell use must stay read-only, and it has no prior conversation history)."
+        )
+        .to_owned(),
+        parameters_schema: delegate_task_parameters(
+            "Self-contained read-only brief: exact question, target paths/scope, constraints, and expected evidence (paths, line ranges, key symbols, [version=...] tags if edits will follow, and uncertainties).",
+        ),
+    }
+}
+
+fn delegate_hand_schema() -> ToolSchema {
+    ToolSchema {
+        name: vela_protocol::contracts::tool::DELEGATE_HAND.to_owned(),
+        description: concat!(
+            "Default tool for code edits, file creation, refactors, builds, tests, and mutating commands in hybrid mode. ",
+            "Delegates a self-contained execution task to a worker sub-agent with files, edit, and shell access ",
+            "(runs serially in order; nested delegation is disabled and it has no prior conversation history)."
+        )
+        .to_owned(),
+        parameters_schema: delegate_task_parameters(
+            "Self-contained execution brief: objective, exact target paths/anchors (include [version=...] tags or findings from delegate_eye when available), scope constraints, verification command(s), and required report (changed files, summary, verification output, blockers).",
+        ),
+    }
+}
+
+fn delegate_task_parameters(task_description: &str) -> JsonSchema {
+    JsonSchema::new(json!({
+        "type": "object",
+        "properties": {
+            "task": {
+                "type": "string",
+                "description": task_description
+            }
+        },
+        "required": ["task"],
+        "additionalProperties": false
+    }))
 }
 
 fn discover_skills_schema() -> ToolSchema {

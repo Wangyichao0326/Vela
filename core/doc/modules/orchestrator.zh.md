@@ -22,7 +22,7 @@
 
 - **负责**：
   1. **会话串行门禁**：维护活跃会话锁表，确保同一 `session_id` 在同一时刻最多运行一个活跃 `Run`，不同会话天然并发。
-  2. **显式 Step 状态机推进**：按“输入落盘 → 上下文组装 → 模型推理 →（若有工具）分流（普通工具整批审批后串行执行；`SubAgent` 委托免审免 `Tool` 直接并行派生子 Run）→ 原子提交 Step”推进单轮循环。
+  2. **显式 Step 状态机推进**：按“输入落盘 → 上下文组装 → 模型推理 →（若有工具）分流（普通工具整批审批后串行执行；`delegate_eye` / `delegate_task` 委托免审免 `Tool` 直接并行派生只读子 Run，`delegate_hand` 进入串行队列）→ 原子提交 Step”推进单轮循环。
   3. **Run 级配置冻结与优先级解析**：在启动阶段按 `RunStart.profile_id` > `SessionMeta.default_profile_id` > `Config.core.default_profile` 顺序解析并冻结 `ProfileSnapshot`。
   4. **步数熔断**：强制执行 `ProfileSnapshot.max_steps` 硬上限；不设 Run 级墙钟总超时，长任务可持续推进直至模型不再请求工具或 `max_steps` 用尽。
   5. **中途取消与历史合法性收口**：优先响应 `RunCancel` / `Shutdown`，按“是否已产生工具副作用”边界决定丢弃半步或补齐取消态 `StepRecord` 落盘，并向并行在途的所有子 Run 级联取消，随后释放会话锁。
@@ -105,7 +105,7 @@ RunStartReply
 
 命令接收 `policy_mode` 和可选的 `session_id`。指定会话时，更新该会话中正在启动或运行的任务。省略会话时，保存用户级 `[core].policy_mode` 并用所选模式更新所有活跃运行。等待中的工具审批会重新评估。
 
-新一轮启动时按 `RunStart.policy_mode`、全局模式、Profile 模式的顺序取值；三者都未设置时取 `WorkspaceAuto`（`PolicyMode::default()`）。子代理继续受父运行和已配置的子代理 Profile 约束。
+新一轮启动时按 `RunStart.policy_mode`、全局模式、Profile 模式的顺序取值；三者都未设置时取 `WorkspaceAuto`（`PolicyMode::default()`）。子代理继续受父运行和已配置的子代理 Profile 约束；混合模式下的 `Eye` / `Hand` 子会话继承父 Profile 与权限模式，只替换模型路由和工具权限。
 
 #### `RunCancel`（取消指定运行）
 
@@ -143,20 +143,21 @@ RunCancel (Command，优先通道)
 
 ### 3.2 对外协同 Command
 
-`Orchestrator` 通过点对点异步 `Command` 协调下列模块，并订阅 `Config` 广播的 `GlobalPolicyMode` 事件以同步全局策略模式变更：
+`Orchestrator` 通过点对点异步 `Command` 协调下列模块，并订阅 `Config` 广播的 `GlobalPolicyMode`（全局策略模式变更）与 `ConfigUpdated`（用于通过 `ConfigGetHybrid` 刷新混合路由）事件：
 
 | 目标模块 | 发起的 `Command` | 调用时机与消费要点 |
 |---|---|---|
 | `Session` | `SessionCreate` | 父 Run 触发 `SubAgent` 委托时，直接申请创建继承 `root_session_id` 与 `working_directory` 的独立子会话 |
 | `Session` | `SessionLoad` | 启动阶段加载 `SessionMeta` 校验会话与工作区 |
 | `Config` | `ConfigGetProfile` | 启动阶段（含派生子 Run 初始化）按三层优先级解析 `ProfileId`，拉取并冻结本轮 `ProfileSnapshot` |
+| `Config` | `ConfigGetHybrid` | 收到 `ConfigUpdated` 且涉及 `Hybrid` / `Core` / `Providers` 时拉取；较新的 `HybridSnapshot` 决定后续新启动 Run 的 `SessionRole` 与子角色路由 |
 | `Config` | `ConfigSetPolicyMode` | 响应全局 `SetPolicyMode` 时持久化/同步更新 `core.policy_mode` |
 | `Skill` | `PrepareSkills` / `SkillUpdateModes` | 开局或模型调用 `activate_skill` 时准备/激活本轮技能；模式变更时通知 `Skill` 重算挂起激活 |
 | `Session` | `SessionAppendUserMessage` | 正式开始 Step 循环前将本轮 `input`（或子 Run 的任务指令）落盘，拿到当前会话基线 `seq` |
-| `Context` | `ContextAssemble` | 每步开始时传入 `session_id`、冻结 `ProfileSnapshot`（含 `config_revision`）、`expected_seq`、本步刚提交的 `committed_delta`、当前 `WorkingState`、`last_usage`、`last_usage_seq`、`is_final_step` 与 `CancellationToken` |
+| `Context` | `ContextAssemble` | 每步开始时传入 `session_id`、冻结 `ProfileSnapshot`（含 `config_revision`）、`expected_seq`、本步刚提交的 `committed_delta`、当前 `WorkingState`、`last_usage`、`last_usage_seq`、`is_final_step`、本 Run 的 `role` 与 `has_hand`、以及 `CancellationToken` |
 | `Model` | `ModelGenerate` | 以 `ModelVisibility::UserFacing` 发起推理，透传 `config_revision` 与 `model_input.allow_hosted_web_search`，Model 再按搜索配置与模型能力决定是否注入原生搜索。成功的 `web_search` 调用将内部模型用量计入 Run 总量，主模型上下文统计保持独立。返回 `assistant_message`、`usage`、`finish_reason` |
 | `Policy` | `PolicyCheck` / `AuthorizeFilesystem` / `PolicyUpdateModes` | 当模型返回包含普通工具调用或工作区计划时送审；策略模式变更时通知 `Policy` 重算挂起审批 |
-| `Tool` | `ToolExecute` / `CompileFilesystem` / `AdmitFilesystem` / `ExecuteFilesystem` | 对放行的普通工具串行执行，或按编排流水线驱动 `files` / `edit` 计划的编译、准入与执行（`SubAgent` 委托不经过 `Tool`） |
+| `Tool` | `ToolExecute` / `CompileFilesystem` / `AdmitFilesystem` / `ExecuteFilesystem` | 对放行的普通工具串行执行，或按编排流水线驱动 `files` / `edit` 计划的编译、准入与执行（所有委派工具均由 `Orchestrator` 自行处理） |
 | `Session` | `SessionCommitStep` | 纯文本回复、**普通工具执行完或并行子 Run 结束收口时（按 `(run_id, step_index)` 原地更新）**、或有副作用的中途取消后落盘 `StepRecord`，最终全部完成时刷新 `last_usage_seq` |
 | `Session` | `SessionFinishRun` | 任意 `Run` 抵达终态（`Completed` / `Failed` / `Cancelled`）且历史提交完毕、准备释放锁之前调用，持久化本轮 `RunOutcome` 摘要供断线重连查询 |
 | `Session` | `FolderList` / `SessionList` / `SessionDelete` / `FolderDelete` | `FolderTrash` 门禁先枚举目录下活跃会话并加锁，确认无活跃任务后再安全转发软删命令 |
@@ -172,7 +173,7 @@ RunCancel (Command，优先通道)
 | 事件名称 | 核心字段 | 触发时机与语义 |
 |---|---|---|
 | **`RunStarted`** | `session_id`, `root_session_id`, `run_id`, `parent_run_id`, `parent_tool_call_id`, `profile_id` | 子 Run 的 `parent_tool_call_id` 指向发起委派的父工具调用，普通 Run 留空 |
-| **`ToolStarted` / `ToolFinished`** | `tool_call_id`, `tool_name`, 参数或结果摘要 | 每个 `delegate_task` 在父 Step 进入工具执行阶段时广播开始事件，结果确定时单独广播结束事件。工作区调用在审批通过、进入执行时广播开始事件，调度器在最终结果确定后广播结束事件。预检拒绝和未派发的取消只广播结束事件 |
+| **`ToolStarted` / `ToolFinished`** | `tool_call_id`, `tool_name`, 参数或结果摘要 | 每个委派调用（`delegate_task` / `delegate_eye` / `delegate_hand`）在父 Step 进入工具执行阶段时广播开始事件，结果确定时单独广播结束事件。工作区调用在审批通过、进入执行时广播开始事件，调度器在最终结果确定后广播结束事件。预检拒绝和未派发的取消只广播结束事件 |
 | **`StepStarted`** | `step_index: u32`, `max_steps: u32` | 每步发起 `ContextAssemble` 前广播，便于前端展示步数进度（如 `第 3/20 步`） |
 | **`StepFinished`** | `step_index: u32`, `has_tool_calls: bool`, `usage: TokenUsage`, `status: Complete \| Cancelled` | 当前 `StepRecord` 最终定稿（`Complete` / `Cancelled`）落盘成功后广播（`InProgress` 不广播） |
 | **`RunFinished`** | `outcome: RunOutcome::Completed { total_steps, total_usage, finish_reason, truncated }` | 模型返回合法结束文本且提交 `Session` 及 `SessionFinishRun` 成功后广播（`truncated = true` 表示因 `FinishReason::Length` 截断收尾；若为子 Run，同时在 `Orchestrator` 内存直接将最终文本写回父 Run 并唤醒推进） |
@@ -219,16 +220,16 @@ StepPhase
 ├── PreparingSkills                        // 等待 Skill 模块完成本轮技能准备
 ├── AssemblingContext                      // 等待 ContextAssemble 回信
 ├── GeneratingModel                        // 等待 ModelGenerate 回信
-├── CheckingPolicy { assistant_msg, usage } // 等待普通工具批次的 PolicyCheck 回信 (纯 SubAgent 批跳过)
-├── ExecutingTools {                       // 分组调度 tool_calls[0..N]：普通工具按序串行，SubAgent 整批按并发上限分批派生
+├── CheckingPolicy { assistant_msg, usage } // 等待普通工具批次的 PolicyCheck 回信（无普通工具时跳过）
+├── ExecutingTools {                       // 分组调度 tool_calls[0..N]：普通工具、工作区计划与 `delegate_hand` 进串行队列；只读委派按并发上限分批并行派生
 │       assistant_msg, usage,
-│       verdicts,                          // 仅覆盖普通工具索引
+│       verdicts,                          // 仅覆盖普通工具索引（不含 `files`/`edit` 与委派）
 │       results: Vec<Option<ToolResult>>,  // 按原始 tool_calls 索引填槽
-│       pending_normal: VecDeque<usize>,   // 待串行执行的普通工具索引队列
-│       in_flight_normal: Option<usize>,   // 当前在途普通工具索引
-│       pending_children: VecDeque<usize>, // 受单步并行上限排队的待派生 SubAgent 槽位
+│       pending_normal: VecDeque<PendingNormalTool>, // 按调用顺序的串行队列：Ordinary(verdict) | Filesystem | Hand
+│       in_flight_normal: Option<usize>,   // 当前在途串行槽位索引
+│       pending_children: VecDeque<usize>, // 受单步并行上限排队的待派生只读委派槽位
 │       commit_in_flight: bool,            // 防止多次并行完成触发重叠 SessionCommitStep
-│       active_children: HashMap<u64, ChildTaskState>, // 并行在途子任务 (Spawning { slot_idx, task, child_session_id } | Running)
+│       active_children: HashMap<u64, ChildTaskState>, // 在途子任务 (Spawning { slot_idx, task, role, child_session_id } | Running { role })
 │       active_child_runs: HashMap<RunId, u64>         // 子 RunId -> 任务标识映射
 │   }
 ├── CommittingStep {                       // 等待最终 StepRecord(Complete) 的 SessionCommitStep 回信
@@ -248,19 +249,21 @@ StepPhase
      - **`FinishReason::ToolCalls` 但 `tool_calls` 为空**：视为上游协议异常，按 `SystemError::ModelProviderError` 终止发布 `RunFailed`。
      - **存在 `tool_calls`（`ToolCalls` / `Stop` / `Length` 截断参数）**：检查当前 `step_index >= profile.max_steps`：
        - **已达上限**：**不再送审也不执行这批工具**，避免产生无法交回模型收尾的半截副作用，直接以 `SystemError::MaxStepsExceeded` 终止本轮（保留上一完整合法 Step 边界），调 `SessionFinishRun`、释放锁并发布 `RunFailed`。
-       - **未达上限**：将 `tool_calls` 中的**普通工具**与**内建 `SubAgent` 调用**分流：
+       - **未达上限**：将 `tool_calls` 中的**普通工具**（经 `PolicyCheck` 整批审批）、**工作区计划调用**（`files` / `edit`，由文件系统预检流水线授权）与**内建委派调用**（`delegate_eye` / 旧名 `delegate_task` 只读，`delegate_hand` 可写）分流：
          - 若存在普通工具：进入 `CheckingPolicy`（允许人工无限等待审批），仅携带普通工具子集向 `Policy` 发送整批 `PolicyCheck`；
-         - 若全为 `SubAgent` 调用：跳过 `CheckingPolicy` 直接进入 `ExecutingTools`。
-2. **普通工具串行与单层只读 `SubAgent` 并行派生**：
-   - 进入 `ExecutingTools` 后，将普通工具索引依序放入 `pending_normal` 串行队列（每次仅取队首 1 项执行），同时将本步所有 `SubAgent` 调用作为一组**并行派生**（结果各自按原始 `slot_idx` 写回 `results`，天然保留原序）：
-     - **普通工具队列（逐个串行）**：
+         - 若不存在普通工具：跳过 `CheckingPolicy` 直接进入 `ExecutingTools`。
+2. **串行队列与按角色的委派调度**：
+   - 进入 `ExecutingTools` 后，按原始 `tool_calls` 顺序将所有串行项（普通工具、`files` / `edit` 工作区计划、`delegate_hand`）放入 `pending_normal`（每次仅取队首 1 项执行），同时将只读委派调用（`delegate_eye` / `delegate_task`）作为一组**并行派生**（结果各自按原始 `slot_idx` 写回 `results`，天然保留原序）：
+     - **串行队列（按调用顺序逐个执行）**：
        - 若 `verdict` 为 `Deny { reason }`：不调用 `Tool`，直接将 `PolicyDenied` 写入 `results[idx]` 并取下一项；
-       - 若 `verdict` 为 `Allow`：标记 `in_flight_normal = Some(idx)`，向 `Tool` 发送单条 `ToolExecute`（透传 `profile.tool_allowlist` 与本轮 `CancellationToken`），收到回信后写入 `results[idx]` 再推进下一项。
-     - **内建 `SubAgent` 调用组（全部合法项并行派生，不经过 `Tool`，定位为只读调研）**：
-       1. **单层与白名单守卫**：若当前 Run 本身已是子 Run（`parent_run_id.is_some()`），或父 `profile.tool_allowlist` 未允许 `delegate_task`，不创建子会话，直接写入 Tier 1 `ToolNotFound`；
+       - 若 `verdict` 为 `Allow`（普通工具）：标记 `in_flight_normal = Some(idx)`，向 `Tool` 发送单条 `ToolExecute`（透传 `profile.tool_allowlist` 与本轮 `CancellationToken`），收到回信后写入 `results[idx]` 再推进下一项；
+       - `files` / `edit` 项走工作区预检、授权与执行流水线（子会话不得新增工作区根：`parent_run_id.is_some()` 时 `workspace_add` 直接以 `PolicyDenied` 拒结）；
+       - `delegate_hand` 项先校验调用（单层守卫、已配置 `hybrid.hand`、白名单），再在 `Orchestrator` 内直接派生**可写 `Hand` 子 Run**。`hand` 调用与其他串行工具一样占用 `in_flight_normal`，因此不会与任何串行工具或其他 `hand` 重叠，但可与同一 step 在途的 `Eye` 子 Run 重叠。命中全局 `core.max_active_runs` 上限时直接返回可重试的 `SubAgentFailed` 而不排队；同级子 Run 尚在运行时先等它们收口；
+     - **只读委派组（`delegate_eye` / `delegate_task`，全部合法项并行派生，不经过 `Tool`）**：
+       1. **单层与白名单守卫**：若当前 Run 本身已是子 Run（`parent_run_id.is_some()`），或父 `profile.tool_allowlist` 未允许委派（混合 `Brain` 会话为 `delegate_eye` 或其旧名 `delegate_task`；`Standard` 会话仅 `delegate_task`），不创建子会话，直接写入 Tier 1 `ToolNotFound`；
        2. **本地参数校验**：校验任务指令入参（如 `ToolArguments::Malformed` 或缺少有效任务描述），不合法直接写入 Tier 1 `InvalidToolArgs`；
-       3. **只读任务提示与工具权限**：子 Run 的提示词要求只读调研，基础 `files` 和 `shell` 始终可用，**强制不开放 `edit` 与再次委托**；其 `policy_mode = max_strict(parent.policy_mode, child.policy_mode)`，其余可选工具取“只读调研基线 ∩ 父 `tool_allowlist` ∩ 子 `tool_allowlist`”交集；
-       4. **有界并行创建并拉起子 Run**：对组内全部合法 `SubAgent` 项按 `core.max_concurrent_subagents_per_step` 上限（如默认 `4`）并发向 `Session` 发送 `SessionCreate`（同时受全局 `core.max_active_runs` 约束，超出部分暂存于 `pending_children` 随子 Run 完成滚动补位）→ 继承 `root_session_id` 与 `working_directory`，写入 `parent_session_id`、`parent_run_id` → 拉取/合成上述受限 `ProfileSnapshot` → 在 `Orchestrator` 内直接分配 `child_run_id`、登记 `SessionLocks` 与 `ActiveRuns[child_run_id]`（标记 `parent_link = Some((parent_run_id, slot_idx))`）→ 广播子 Run 的 `RunStarted` 并落盘任务输入。底层 LLM 请求并发与排队上限由 `Model` 按 Provider 透明管控；
+       3. **子 Profile 合成**：混合运行将 `Eye` 子会话路由到 `hybrid.eye`、`Hand` 子会话路由到 `hybrid.hand`（带上对应模型已保存的思考强度），继承父 Profile、权限模式与 `max_steps`；`Standard` 运行仍走 `core.subagent_profile` 路径，`policy_mode = max_strict(parent.policy_mode, child.policy_mode)`。无论哪种路径，基础 `files` 和 `shell` 始终可用，仅 `Eye` 子会话强制不开放 `edit`，**所有子会话都禁止任何委派工具**，其余可选工具取“角色基线 ∩ 父 `tool_allowlist` ∩ 子 `tool_allowlist`”交集（配置了 `subagent_profile` 时再取交集）；
+       4. **有界并行创建并拉起子 Run**：对组内全部合法 `Eye` 项按 `core.max_concurrent_subagents_per_step` 上限（如默认 `4`）并发向 `Session` 发送 `SessionCreate`（同时受全局 `core.max_active_runs` 约束，超出部分暂存于 `pending_children` 随子 Run 完成滚动补位）→ 继承 `root_session_id` 与 `working_directory`，写入 `parent_session_id`、`parent_run_id` → 合成上述子 `ProfileSnapshot` → 在 `Orchestrator` 内直接分配 `child_run_id`、登记 `SessionLocks` 与 `ActiveRuns[child_run_id]`（标记 `parent_link = Some((parent_run_id, slot_idx))`、`role = Eye | Hand`，仅根 Run 携带新的 `HybridSnapshot`）→ 广播子 Run 的 `RunStarted` 并落盘任务输入。底层 LLM 请求并发与排队上限由 `Model` 按 Provider 透明管控；
        5. **有界并行，无总超时预算调整**：启动该批并行子 Run 时不调整父 Run 的任何计时参数；子 Run 各自独立推进，父 Run 仅在内存中等待子 Run 收口（无墙钟总超时，长任务可自然持续）。
        6. **内存直连收口**：任一子 Run 在 `Orchestrator` 内部走到最终 `SessionCommitStep` `Ack`、完成 `SessionFinishRun` 并释放自身锁后，直接按 `parent_link` 在内存中向父 `RunState.results[slot_idx]` 写入结果——成功时直接取内存中的子 Run 最终 `assistant_message` 文本构造 `ToolOutcome::Success`（无需再查 `SessionLoad`）；启动或执行失败返回 `SubAgentFailed`，取消返回不可重试的 `ToolCancelled` 并在消息中保留原因。
    - **合并式 `SessionCommitStep` 原地更新**：每当一个普通工具完成或一个并发子 Run 收口，若此时 `commit_in_flight == false`，立即发起 `SessionCommitStep`（未完成槽位暂填未完成占位结果且 `status = InProgress`——注意不填 `ToolCancelled`，若期间发生进程崩溃，重启时由 `Session` 统一将未完成占位转为 `ToolInterrupted` 与 `StepStatus::Interrupted`）；若期间已有落盘在途，先更新内存 `results[idx]`，待上次 `Ack` 返回后合并提交最新状态。
@@ -270,6 +273,8 @@ StepPhase
    - 收到最终 `SessionCommitStep` 返回的 `seq` 后，更新 `last_usage = Some(step_usage)` 与 `last_usage_seq = Some(seq)`，广播 `StepFinished`，将 `step_index += 1` 并携带 `expected_seq = seq` 与刚提交的增量 `committed_delta` 发起下一步 `ContextAssemble`（使 `Context` 本地缓存可直接命中追加，无需再发 `SessionLoad`）。
 
 ---
+
+> **混合路由生命周期**：`Orchestrator` 订阅 `ConfigUpdated`；当变更包含 `Hybrid`、`Core` 或 `Providers` 时拉取 `ConfigGetHybrid`，将较新版本写入缓存的 `hybrid` 快照。混合模式激活期间启动的根 `Run` 获得 `role = Brain` 与各自一份快照副本；子 Run 获得 `Eye` 或 `Hand`。已在途的 Run 保留启动时的快照，因此路由变更只影响之后新启动的 Run。
 
 `invoke_tool` 只接受当前会话已发现且仍获授权的扩展。`PolicyCheck` 和 `ToolExecute` 使用相同的真实名称、参数与调用 ID。持久化时保留原始 `invoke_tool` 调用和对应结果。无效目标、嵌套调用和直接调用扩展名均在执行前拒绝。
 

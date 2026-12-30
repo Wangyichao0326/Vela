@@ -13,7 +13,7 @@ use crate::core::envelope::{Command, Event};
 use crate::core::error::SystemError;
 use crate::core::id::SessionId;
 use crate::domain::conversation::ConversationMessage;
-use crate::domain::execution::TokenUsage;
+use crate::domain::execution::{SessionRole, TokenUsage};
 use crate::domain::model::{CacheHints, ModelOptions, ProfileSnapshot};
 use crate::domain::tool::ToolSchema;
 
@@ -42,6 +42,12 @@ pub struct PromptKey {
     pub filter: ToolFilter,
     /// Whether this is a focused child session.
     pub child: bool,
+    /// Session orchestration role (defaults to `Standard` for older persisted sessions).
+    #[serde(default)]
+    pub role: SessionRole,
+    /// Whether hybrid mode exposes `delegate_hand` alongside `delegate_eye`.
+    #[serde(default)]
+    pub has_hand: bool,
     /// Whether native functions are supported.
     pub tool_calling: bool,
     /// Whether the selected provider can search.
@@ -177,6 +183,10 @@ pub struct ContextAssemble {
     pub last_usage_seq: Option<u64>,
     /// When `true`, appends final-step wrap-up guidance to the tail without hiding tools.
     pub is_final_step: bool,
+    /// Session role controlling tool exposure, description hints, and system prompt guidance.
+    pub role: SessionRole,
+    /// Whether hybrid mode exposes `delegate_hand` in this session (meaningful for `Brain`).
+    pub has_hand: bool,
     /// Cooperative cancellation token bound to the run.
     pub cancellation: CancellationToken,
 }

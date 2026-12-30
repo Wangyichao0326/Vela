@@ -15,11 +15,13 @@ use vela_protocol::{
 
 use super::AssemblyJobInput;
 use super::prompt::{build_system_prompt, estimate_prompt_tokens, estimate_text_tokens};
-use super::tools::{ToolSelectionParams, eligible_extension, select_tools};
+use super::tools::{ToolSelectionParams, effective_role, eligible_extension, select_tools};
 
 fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPrompt> {
     let profile = &input.request.profile;
     let child = input.session.is_sub_session();
+    let role = effective_role(child, input.request.role);
+    let has_hand = role == vela_protocol::SessionRole::Brain && input.request.has_hand;
     let workspace_root = input
         .session
         .meta
@@ -40,6 +42,8 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         workspace_root: workspace_root.clone(),
         filter: profile.tool_allowlist.clone(),
         child,
+        role,
+        has_hand,
         tool_calling: caps.tool_calling,
         hosted_search: caps.hosted_web_search,
         search_binding: input
@@ -63,11 +67,12 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
     let tools = select_tools(&ToolSelectionParams {
         all_tools: &input.metadata.tools,
         allowlist: &profile.tool_allowlist,
-        is_sub_session: child,
+        role,
+        has_hand,
         capabilities: caps,
     });
     Arc::new(StaticPrompt {
-        system_prompt: build_system_prompt(&profile.system_prompt, child, &tools, &workspace_root),
+        system_prompt: build_system_prompt(&profile.system_prompt, role, &tools, &workspace_root),
         tools: tools.schemas,
         hosted: tools.allow_hosted_web_search,
         key,
@@ -153,7 +158,7 @@ pub(super) fn prepare(
         .metadata
         .tools
         .iter()
-        .filter(|t| enabled && eligible_extension(t, &prefix.key.filter, prefix.key.child))
+        .filter(|t| enabled && eligible_extension(t, &prefix.key.filter, prefix.key.role))
         .map(|t| (t.schema.name.as_str(), t))
         .collect();
     let catalog: BTreeMap<_, _> = input

@@ -1,5 +1,6 @@
 //! Configuration types and defaults for the `Orchestrator` single-layer step state machine.
 
+use vela_protocol::contracts::config::HybridSnapshot;
 use vela_protocol::{PolicyMode, ProfileId};
 
 /// Default global limit on concurrently active runs across all sessions.
@@ -30,6 +31,8 @@ pub struct OrchestratorModuleConfig {
     pub max_active_runs: u32,
     /// Optional base profile used for read-only single-level sub-agent runs.
     pub subagent_profile: Option<ProfileId>,
+    /// Initial resolved hybrid delegation routing snapshot.
+    pub hybrid: HybridSnapshot,
     /// Timeout in seconds guarding `RunStart` `PendingInit` lock acquisition.
     pub init_timeout_secs: u64,
     /// Maximum Unicode chars extracted from user input into `WorkingState.goal`.
@@ -46,6 +49,7 @@ impl Default for OrchestratorModuleConfig {
             max_concurrent_subagents_per_step: DEFAULT_MAX_CONCURRENT_SUBAGENTS_PER_STEP,
             max_active_runs: DEFAULT_MAX_ACTIVE_RUNS,
             subagent_profile: None,
+            hybrid: HybridSnapshot::default(),
             init_timeout_secs: DEFAULT_INIT_TIMEOUT_SECS,
             working_state_goal_max_chars: DEFAULT_WORKING_STATE_GOAL_CHARS,
             working_state_max_active_files: DEFAULT_WORKING_STATE_ACTIVE_FILES,

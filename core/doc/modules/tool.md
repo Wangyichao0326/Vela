@@ -18,7 +18,7 @@ File operations are centralized in [`builtin/filesystem/`](../../crates/vela-too
   3. **Dual-mode async dispatch**: Dispatching lightweight local tools (Mode A) to the internal `Tokio` worker pool; forwarding plugin module tools (Mode B) over a unified sub-protocol to dynamic `Bus` `Opcode`s.
   4. **Timeouts, cancellation, and fault tolerance**: Uniformly managing per-call timeouts and `CancellationToken` cascade cancellation; converging business execution errors and plugin disconnects into **Tier 1 errors** returned to the model for self-correction.
   5. **Status broadcasting**: Broadcasting `ToolStarted` / `ToolFinished` events for real-time frontend display and auditing.
-  6. **Built-in tools**: Uniformly registering built-in descriptors (`files`, `edit`, `shell`, `discover_tools`, `invoke_tool`, `delegate_task`, `discover_skills`, `activate_skill`, and `InternalOnly` `read_skill_page`), and registering `web_search` as `ProviderHosted` or `Core`/`ModeB` per configuration. Workspace plans and orchestrator built-in tools still use their respective authorization and execution channels, while their metadata (Schema, description, risk level, exposure category) is uniformly managed by `Tool`.
+  6. **Built-in tools**: Uniformly registering built-in descriptors (`files`, `edit`, `shell`, `discover_tools`, `invoke_tool`, `delegate_task`, `delegate_eye`, `delegate_hand`, `discover_skills`, `activate_skill`, and `InternalOnly` `read_skill_page`), and registering `web_search` as `ProviderHosted` or `Core`/`ModeB` per configuration. Workspace plans and orchestrator built-in tools still use their respective authorization and execution channels, while their metadata (Schema, description, risk level, exposure category) is uniformly managed by `Tool`.
 - **Not responsible for**:
   - Configuring tool allowlist policies (owned by `Config`; `Context` filters prompt lists and `Tool` performs runtime fallback checks);
   - Executing permission rule adjudication or suspending for human approval (owned by `Policy`);
@@ -228,7 +228,9 @@ A `spawn_blocking` closure already running in Tokio cannot be interrupted merely
 | `web_search` | Read-only (`Hosted` / `ModeB`) | Accepts only `{"query": "..."}`; routes to provider-hosted search or Mode B model retrieval per `WebSearchBackends` config |
 | `discover_tools` | Read-only | Searches by keyword and `offset`, returning up to 8 full Schemas per page, `next_offset`, and loaded names |
 | `invoke_tool` | Determined by target | Orchestrator resolves `name` and `arguments`, validates the discovered extension, and submits the real name and arguments for adjudication |
-| `delegate_task` | Read-only (handled by `Orchestrator`) | Spawns single-layer read-only `SubAgent`s for parallel research |
+| `delegate_task` | Read-only (handled by `Orchestrator`) | Legacy read-only delegation name; spawns single-layer read-only `SubAgent`s for parallel research and is accepted as an alias of `delegate_eye` in hybrid allowlists |
+| `delegate_eye` | Read-only (handled by `Orchestrator`) | Hybrid read-only research delegation; parallel per step, routed to `[hybrid].eye`, and hidden outside `Brain` sessions |
+| `delegate_hand` | Mutating (handled by `Orchestrator`) | Hybrid writable execution delegation; runs one at a time in the parent's serial queue, routed to `[hybrid].hand`, and hidden unless `hand` is configured |
 | `discover_skills` | Read-only (handled by `Skill`) | Paginated discovery of locally available Agent Skills metadata |
 | `activate_skill` | Handled by `Skill` (requires approval) | Activates the specified skill and injects its body into the current Run |
 

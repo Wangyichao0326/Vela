@@ -17,6 +17,7 @@ use crate::state::{SessionBackend, SqliteSynchronous};
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RawConfig {
     pub(crate) core: RawCoreConfig,
+    pub(crate) hybrid: Option<RawHybridConfig>,
     pub(crate) web_search: Option<vela_protocol::contracts::config::WebSearchConfig>,
     pub(crate) models: Option<RawModelUpdates>,
     pub(crate) profiles: BTreeMap<String, RawProfileConfig>,
@@ -25,6 +26,14 @@ pub(crate) struct RawConfig {
     pub(crate) session: RawSessionConfig,
     pub(crate) gateway: RawGatewayConfig,
     pub(crate) extensions: RawExtensionsConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct RawHybridConfig {
+    pub(crate) brain: Option<String>,
+    pub(crate) eye: Option<String>,
+    pub(crate) hand: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

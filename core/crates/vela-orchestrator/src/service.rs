@@ -112,6 +112,7 @@ pub(crate) struct OrchestratorServiceState {
     pub(crate) pending_policy_edits:
         HashMap<MessageId, ReplyHandle<Result<Option<GlobalPolicyMode>, SystemError>>>,
     pub(crate) policy_config_revision: Option<u64>,
+    pub(crate) hybrid_config_revision: Option<u64>,
     pub(crate) pending_trash: HashMap<u64, PendingTrash>,
     pub(crate) correlation_routes: HashMap<MessageId, ReplyTargetRoute>,
     pub(crate) spawning_subagents: usize,
@@ -168,6 +169,7 @@ impl OrchestratorServiceState {
             awaiting_claim: HashMap::new(),
             pending_policy_edits: HashMap::new(),
             policy_config_revision: None,
+            hybrid_config_revision: None,
             pending_trash: HashMap::new(),
             correlation_routes: HashMap::new(),
             spawning_subagents: 0,

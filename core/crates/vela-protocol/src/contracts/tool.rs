@@ -22,6 +22,40 @@ pub const WEB_SEARCH: &str = "web_search";
 /// Native entry point for a previously discovered extension.
 pub const INVOKE_TOOL: &str = "invoke_tool";
 
+/// Legacy built-in read-only sub-agent tool name (treated as an alias of `delegate_eye`).
+pub const DELEGATE_TASK: &str = "delegate_task";
+
+/// Built-in read-only research delegation tool name for hybrid mode.
+pub const DELEGATE_EYE: &str = "delegate_eye";
+
+/// Built-in writable execution delegation tool name for hybrid mode.
+pub const DELEGATE_HAND: &str = "delegate_hand";
+
+/// Returns `true` for any built-in delegation tool name (`delegate_task`, `delegate_eye`, `delegate_hand`).
+#[must_use]
+pub fn is_delegate_tool(name: &str) -> bool {
+    matches!(name, DELEGATE_TASK | DELEGATE_EYE | DELEGATE_HAND)
+}
+
+/// Returns `true` for read-only eye delegation names (`delegate_eye` or legacy alias `delegate_task`).
+#[must_use]
+pub fn is_eye_delegate_tool(name: &str) -> bool {
+    matches!(name, DELEGATE_TASK | DELEGATE_EYE)
+}
+
+/// Returns `true` when `filter` permits read-only eye delegation.
+///
+/// `delegate_task` stays accepted as the legacy alias of `delegate_eye`, so a profile that only
+/// names the old tool keeps delegating in hybrid mode.
+#[must_use]
+pub fn delegate_eye_allowed(filter: &ToolFilter) -> bool {
+    match filter {
+        ToolFilter::All => true,
+        ToolFilter::Allow(items) => items.iter().any(|item| is_eye_delegate_tool(item)),
+        ToolFilter::Deny(items) => !items.iter().any(|item| is_eye_delegate_tool(item)),
+    }
+}
+
 /// One complete discovery page, both model-visible and durable.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveryPage {
