@@ -139,7 +139,7 @@ pub(super) fn confirm_draft(store: &mut AppStore, effects: &mut Vec<StateEffect>
 
 fn validate_draft(store: &AppStore, draft: &HybridDraft) -> Result<(), UiText> {
     if draft.manager.is_none() {
-        return Err(UiText::key("model-role-brain-required"));
+        return Err(UiText::key("model-role-manager-required"));
     }
     if let Some((provider, model_id)) = &draft.worker {
         let descriptor = store
@@ -226,7 +226,7 @@ pub(in crate::state::handler) fn handle_config_result(
                 && manager_changed
                 && let Some((provider, model)) = requested_manager
             {
-                activate_requested_brain(
+                activate_requested_manager(
                     &mut store.config,
                     &reply_profiles,
                     &reply_models,
@@ -267,7 +267,7 @@ fn resolve_in_models<'a>(
     matches.next().is_none().then_some(first)
 }
 
-fn activate_requested_brain(
+fn activate_requested_manager(
     config: &mut ConfigSlice,
     profiles: &[ProfileSummary],
     models: &[ModelDescriptor],

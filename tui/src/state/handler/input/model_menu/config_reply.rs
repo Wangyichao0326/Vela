@@ -302,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_page_right_updates_inactive_model_without_switching_brain()
+    fn thinking_page_right_updates_inactive_model_without_switching_manager()
     -> Result<(), &'static str> {
         use crate::state::store::PickerState;
         use vela_protocol::ThinkingEffort::Low;

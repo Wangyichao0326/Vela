@@ -108,8 +108,8 @@ ContextAssemble (Command)
 ├── last_usage: Option<TokenUsage>     // 本会话上一次 ModelGenerate 返回的真实用量（用于校准）
 ├── last_usage_seq: Option<u64>        // 上一次统计所对应的最新历史 seq
 ├── is_final_step: bool                // 是否已到达 profile.max_steps 末步（为 true 时在尾部附注收尾提示，工具列表不变）
-├── role: SessionRole                  // Standard | Brain | Eye | Hand（决定工具可见性与提示词引导）
-├── has_hand: bool                     // 本会话下混合模式是否提供 `delegate_hand`（仅对 Brain 有意义）
+├── role: SessionRole                  // Standard | Manager | Worker（决定工具可见性与提示词引导）
+├── allow_write: bool                    // Worker 子会话是否开放写权限（read_only 为 false）
 └── cancellation: CancellationToken    // 绑定对应 Run 的取消令牌
 ```
 
@@ -190,11 +190,11 @@ ModelInput
 
 ### 4.2 固定原生工具与渐进式发现
 
-同一会话首次组装时，`Context` 将 `system_prompt`、排序去重的原生 `tools` 和托管搜索开关冻结到 `SessionPrompt.prefix`。键包含平台、契约版本、子会话标记、会话角色、混合 `hand` 标记、模型及工具能力、Profile 标识、系统指令、工具过滤器和搜索绑定。无关配置修订、扩展数量、技能目录、历史遮罩和压缩不触发重建。
+同一会话首次组装时，`Context` 将 `system_prompt`、排序去重的原生 `tools` 和托管搜索开关冻结到 `SessionPrompt.prefix`。键包含平台、契约版本、子会话标记、会话角色、`allow_write` 标记、模型及工具能力、Profile 标识、系统指令、工具过滤器和搜索绑定。无关配置修订、扩展数量、技能目录、历史遮罩和压缩不触发重建。
 
-- Linux、macOS 和 Windows 上支持工具调用的模型常驻 `files` 和 `shell`。`edit`、委派（标准会话为 `delegate_task`，混合 `Brain` 会话为 `delegate_eye` / `delegate_hand`）、技能和搜索入口按权限、会话角色和模型能力选择。`InternalOnly` 始终隐藏。
-- **按角色暴露工具**：`Standard` 会话可见 `delegate_task`；`Brain` 会话可见 `delegate_eye`（配置了混合 `hand` 时还有 `delegate_hand`），且过滤器白名单仍可用 `delegate_task` 作为 `delegate_eye` 的别名；`Eye` 子会话只读，隐藏 `edit`、全部委派工具与 `mcp__*` 扩展；`Hand` 子会话可改文件、可使用包含 `mcp__*` 在内的非主会话扩展，但委派工具全部隐藏。
-- **混合模式提示**：`Brain` 会话在 `files`、`edit`、`shell` 的描述后追加委派引导，系统提示根据 profile 实际暴露的委派工具选用对应文案（eye + hand、仅 eye 或仅 hand）。
+- Linux、macOS 和 Windows 上支持工具调用的模型常驻 `files` 和 `shell`。`edit`、委派（标准会话为 `delegate_task`，混合 `Manager` 会话为 `worker`）、技能和搜索入口按权限、会话角色和模型能力选择。`InternalOnly` 始终隐藏。
+- **按角色暴露工具**：`Standard` 会话可见 `delegate_task`；`Manager` 会话可见 `worker`（隐藏 `delegate_task`）；只读 `Worker` 子会话（`allow_write = false`）隐藏 `edit`、全部委派工具与 `mcp__*` 扩展；可写 `Worker` 子会话（`allow_write = true`）可改文件、可使用包含 `mcp__*` 在内的非主会话扩展，但委派工具全部隐藏。
+- **混合模式提示**：`Manager` 会话在 `files`、`edit`、`shell` 的描述后追加委派引导；系统提示鼓励在范围明确时直接用 `mode = "write"` 派发，或先并行 `read_only` 调研后再用 `resume = "<agent_id>"` 升级为 `mode = "write"`。
 - `discover_tools` 和 `invoke_tool` 作为一对原生入口按权限提供。扩展工具统一通过这两个入口发现和调用。`ModelInput.extensions` 只供编排器校验，模型请求不含该路由表。
 - 成功的发现结果原位携带完整 Schema。注册表新增、修改、删除以有序元数据记录追加到当前完整步骤之后。已加载工具更新时追加新版定义，撤销后立即停止路由。相同版本重复发现只返回已加载名称。
 - `SessionSavePrompt` 在首次组装和状态变化时保存快照，写入成功后才能启动压缩。遮罩跳过受保护结果。压缩只合并覆盖范围内的更新，在摘要后按名称恢复每个有效工具的最新定义。未覆盖的发现保留原始调用和结果，避免重复和孤立的工具消息。
@@ -235,11 +235,11 @@ flowchart TD
 ### 4.4 `SubAgent` 分支折叠与状态/规则重注入（Rehydration）
 
 1. **单层子代理分支折叠与混合角色（Context Folding）**：
-   - `Context` 根据 `SessionMeta.parent_session_id` 与 `ContextAssemble.role` 推导有效角色：子会话为 `Eye`（只读调研）或 `Hand`（可写执行）；根会话在混合模式下为 `Brain`，否则为 `Standard`。子代理严格只有一层且无嵌套：
+   - `Context` 根据 `SessionMeta.parent_session_id`、`ContextAssemble.role` 与 `ContextAssemble.allow_write` 推导有效角色：子会话为 `Worker`（`allow_write = false` 为只读，`allow_write = true` 为可写）；根会话在混合模式下为 `Manager`，否则为 `Standard`。子代理严格只有一层且无嵌套：
      - **主会话（`Standard`）**：在 `tool_allowlist` 允许时注入 `delegate_task` 工具并在系统提示中引导模型——遇到跨多文件大范围排查、多路并行独立调研或高噪音检索子任务时，优先通过 `delegate_task`（支持单步并发）下发**自包含的完整任务指令**（附明目标路径、约束与期望结论格式）给只读子 Run，主会话只接收结构化结论，从源头隔离探索噪音；
-     - **混合 Brain（`Brain`）**：暴露 `delegate_eye`（只读调研，可并行），配置且允许 `hand` 时还暴露 `delegate_hand`（可写执行，串行）。提示词将其定位为规划/编排/评审者，且只提实际暴露的委派工具；
-   - **Eye 子会话（`parent_session_id` 存在且角色为 `Eye`）**：作为聚焦的临时只读调研分支，提示词要求 shell 仅执行只读命令，**不暴露 `edit`、任何委派工具与 `mcp__*`**，跳过主会话分支引导，直接围绕被指派的任务指令装配轻量上下文，任务结束时将带证据的精简结论（路径、行范围、符号、`[version=...]` 标签）交回父会话；
-   - **Hand 子会话（`parent_session_id` 存在且角色为 `Hand`）**：聚焦的临时执行分支，拥有 `files`、`edit`、`shell` 及包含 `mcp__*` 的非主会话扩展；**委派工具全部隐藏**。提示词要求不超出委派范围、执行指定验证，并回报改动文件、摘要、验证输出与阻塞点。
+     - **混合 Manager（`Manager`）**：暴露 `worker`（隐藏 `delegate_task`）。提示词将其定位为规划/编排/评审者（`Manager -> Worker`），引导在范围清晰时直接派发 `mode = "write"`，或并行 `read_only` 调研后通过 `resume = "<agent_id>"` 无缝升级为 `mode = "write"`，避免重复读文件；
+   - **只读 Worker 子会话（`parent_session_id` 存在、`role = Worker`、`allow_write = false`）**：聚焦的只读调研分支，提示词要求 shell 仅执行只读命令，**不暴露 `edit`、任何委派工具与 `mcp__*`**，跳过主会话分支引导，任务结束时将带证据的精简结论（路径、行范围、符号、`[version=...]` 标签）交回父会话；
+   - **可写 Worker 子会话（`parent_session_id` 存在、`role = Worker`、`allow_write = true`）**：聚焦的执行分支，拥有 `files`、`edit`、`shell` 及包含 `mcp__*` 的非主会话扩展；**委派工具全部隐藏**。提示词要求在由只读调研续聊进入时直接复用已读文件与 `[version=...]` 标签，不超出委派范围、执行指定验证，并回报改动文件、摘要、验证输出与阻塞点。
 2. **压缩后的恢复**。当摘要覆盖本轮用户请求时，从 `WorkingState.goal` 恢复目标。按原有位置还原未被摘要覆盖的技能和工具定义。普通工具循环以实际结果收尾，不追加临时进度卡。
 
 ---

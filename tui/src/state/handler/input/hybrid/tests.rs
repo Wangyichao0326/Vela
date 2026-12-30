@@ -150,7 +150,7 @@ fn space_cycles_worker_and_manager_overwriting_and_validating_on_confirm() {
             .is_some_and(|d| d.error.is_some())
     );
 
-    // Clear no-tools, clear Manager -> confirm blocks with brain/manager required error.
+    // Clear no-tools, clear Manager -> confirm blocks with manager required error.
     set_cursor(&mut store, 1);
     cycle_focused_role(&mut store);
     set_cursor(&mut store, 0);
@@ -163,7 +163,7 @@ fn space_cycles_worker_and_manager_overwriting_and_validating_on_confirm() {
         .as_ref()
         .and_then(|d| d.error.as_ref())
         .and_then(UiText::message_id);
-    assert_eq!(err, Some("model-role-brain-required"));
+    assert_eq!(err, Some("model-role-manager-required"));
 }
 
 #[test]

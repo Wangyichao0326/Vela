@@ -18,7 +18,7 @@
   3. **双模异步派发**：将本地轻量工具（Mode A）派发至内部 `Tokio` 工作池执行；将插件模块工具（Mode B）通过统一子协议转发至 `Bus` 动态 `Opcode`。
   4. **超时、取消与容错**：统一管控单次调用超时与 `CancellationToken` 级联取消；将业务执行异常与插件掉线统一收口为 **Tier 1 错误**交回模型纠偏。
   5. **状态广播**：向外广播 `ToolStarted` / `ToolFinished` 事件供前端实时展示与审计。
-  6. **内置工具**。统一注册内置描述符（`files`、`edit`、`shell`、`discover_tools`、`invoke_tool`、`delegate_task`、`delegate_eye`、`delegate_hand`、`discover_skills`、`activate_skill` 以及 `InternalOnly` 的 `read_skill_page`），并按配置将 `web_search` 注册为 `ProviderHosted` 或 `Core`/`ModeB`。工作区计划与编排内建工具仍走各自的授权与执行通道，但元数据（Schema、描述、风险等级、可见性类别）统一由 `Tool` 管理。
+  6. **内置工具**。统一注册内置描述符（`files`、`edit`、`shell`、`discover_tools`、`invoke_tool`、`delegate_task`、`worker`、`discover_skills`、`activate_skill` 以及 `InternalOnly` 的 `read_skill_page`），并按配置将 `web_search` 注册为 `ProviderHosted` 或 `Core`/`ModeB`。工作区计划与编排内建工具仍走各自的授权与执行通道，但元数据（Schema、描述、风险等级、可见性类别）统一由 `Tool` 管理。
 - **不负责**：
   - 不配置工具白名单策略（归 `Config`，由 `Context` 过滤提示词列表、`Tool` 做执行期兜底复核）；
   - 不执行权限规则裁决或人工审批挂起（归 `Policy`）；
@@ -228,9 +228,8 @@ Tokio 中已启动运行的 `spawn_blocking` 闭包无法仅靠丢弃 `JoinHandl
 | `web_search` | 只读（`Hosted` / `ModeB`） | 仅接受 `{"query": "..."}`，根据 `WebSearchBackends` 配置走供应商托管搜索或 Mode B 模型检索 |
 | `discover_tools` | 只读 | 按关键词和 `offset` 搜索，每页至多八个完整 Schema，返回 `next_offset` 和已加载名称 |
 | `invoke_tool` | 由目标决定 | 编排器解析 `name` 和 `arguments`，校验已发现的扩展后以真实名称和参数送审 |
-| `delegate_task` | 只读（由 `Orchestrator` 接管） | 旧的只读委派名称；派生单层只读 `SubAgent` 并行调研，在混合模式的过滤器中仍作为 `delegate_eye` 的别名接受 |
-| `delegate_eye` | 只读（由 `Orchestrator` 接管） | 混合模式只读研究委派；单步内可并行，路由到 `[hybrid].eye`，非 `Brain` 会话不可见 |
-| `delegate_hand` | 可写（由 `Orchestrator` 接管） | 混合模式可写执行委派；在父会话串行队列中逐个执行，路由到 `[hybrid].hand`，未配置 `hand` 时不可见 |
+| `delegate_task` | 只读（由 `Orchestrator` 接管） | 标准模式只读委派；派生单层只读 `SubAgent` 并行调研（在混合 `Manager` 会话中隐藏） |
+| `worker` | `ReadOnly` / `Mutating`（由 `Orchestrator` 接管） | 混合模式统一委派工具，路由到 `[hybrid].worker`；支持 `task`、可选 `mode`（`"read_only"` \| `"write"`）、可选 `resume`（传 `agent_id` 续聊原调研子会话并直接升级为写模式）与可选 `thinking_effort`。全新 `read_only` 调用可并行，`write` 或 `resume` 串行执行。非 `Manager` 会话不可见 |
 | `discover_skills` | 只读（由 `Skill` 接管） | 分页发现本地可用 Agent Skills 元数据 |
 | `activate_skill` | 由 `Skill` 接管（需审批） | 在当前 Run 内激活指定技能并注入正文 |
 

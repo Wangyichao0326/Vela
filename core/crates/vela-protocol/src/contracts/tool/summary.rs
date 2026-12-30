@@ -100,7 +100,8 @@ pub fn summarize_tool_arguments(tool_name: &str, args: &JsonValue) -> String {
         "discover_tools" | "web_search" => {
             join([text(args, "query", 64).map(|query| format!("“{query}”"))])
         }
-        "delegate_task" | "worker" => first_line(args, "task").unwrap_or_default(),
+        "delegate_task" => first_line(args, "task").unwrap_or_default(),
+        "worker" => worker_summary(args),
         _ => extension_summary(args),
     }
 }
@@ -152,6 +153,16 @@ fn shell_summary(args: &JsonValue) -> String {
             .filter(|dir| dir != ".")
             .map(|dir| format!("cwd {dir}")),
     ])
+}
+
+fn worker_summary(args: &JsonValue) -> String {
+    let mode = if args["mode"].as_str() == Some("write") {
+        "write"
+    } else {
+        "read-only"
+    };
+    let resume = text(args, "resume", 32).map(|id| format!("resume {id}"));
+    join([Some(mode.to_owned()), resume, first_line(args, "task")])
 }
 
 fn extension_summary(args: &JsonValue) -> String {
@@ -287,6 +298,21 @@ mod tests {
             ),
             ("edit", json!({"ops":[{"content":"PRIVATE"}]}), "file edit"),
             ("discover_tools", json!({"query": "fetch"}), "“fetch”"),
+            (
+                "worker",
+                json!({"task": "survey auth\ndetails", "thinking_effort": "low"}),
+                "read-only · survey auth …",
+            ),
+            (
+                "worker",
+                json!({"task": "apply fix", "mode": "write", "resume": "child-1"}),
+                "write · resume child-1 · apply fix",
+            ),
+            (
+                "delegate_task",
+                json!({"task": "legacy survey"}),
+                "legacy survey",
+            ),
         ];
         for (name, args, expected) in samples {
             assert_eq!(summarize_tool_arguments(name, &args), expected, "{name}");

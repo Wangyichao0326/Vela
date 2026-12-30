@@ -159,7 +159,7 @@ ConfigState
 ├── session: SessionConfig                     // Used by Session (storage backend type, directory path, etc.)
 ├── gateway: GatewayConfig                     // Used by Gateway (listen address, max frame size, etc.)
 ├── web_search: WebSearchConfig                // Used by Tool/Model (hosted/tool search mode and routing)
-├── hybrid: HybridSnapshot                     // Used by Orchestrator (resolved brain/eye/hand routes and per-role thinking effort)
+├── hybrid: HybridSnapshot                     // Used by Orchestrator (resolved manager/worker routes and capability metadata)
 └── extensions: ExtensionsConfig               // Skill dirs (skill_dirs), MCP server declarations, and tool timeout (default 30_000ms / max 7_200_000ms)
 ```
 
@@ -316,25 +316,23 @@ Each tool invocation sends the query to the search model, incurring a separate m
 
 #### Hybrid Multi-Model Delegation
 
-`[hybrid]` lives in user global `core.toml`; project config defining it fails validation. Hybrid mode has no separate toggle—it activates as soon as `eye` or `hand` is set:
+`[hybrid]` lives in user global `core.toml`; project config defining it fails validation. Hybrid mode has no separate toggle—it activates as soon as `worker` is set:
 
 ```toml
 # core.toml
 [hybrid]
-brain = "work/gpt-6.3-astra"    # optional main-session model
-hand = "work/gpt-6.3-astra"     # optional writable execution delegate (delegate_hand)
-# eye = "cloud/deepseek-flash"  # optional read-only research delegate (delegate_eye)
+manager = "work/gpt-6.3-astra"  # optional main-session model
+worker = "cloud/deepseek-flash" # optional delegated worker (worker tool)
 ```
 
 | Field | Role | Notes |
 |---|---|---|
-| `brain` | Main session model (`Brain`) | Optional. Outranks `core.default_model` unless the default model was chosen explicitly by a higher-priority source: CLI `--model`, the saved picker selection, or a workspace `.vela/core.toml` `core.default_model` |
-| `eye` | Read-only research delegate (`delegate_eye`) | Omit it while `hand` is set to reuse the `hand` model under a read-only shell (`eye_reuses_hand`) |
-| `hand` | Writable execution delegate (`delegate_hand`) | Runs one at a time in call order relative to the parent's own serial tools; may overlap parallel `eye` children (see [orchestrator.md](orchestrator.md)) |
+| `manager` | Main session model (`Manager`) | Optional. Outranks `core.default_model` unless the default model was chosen explicitly by a higher-priority source: CLI `--model`, the saved picker selection, or a workspace `.vela/core.toml` `core.default_model` |
+| `worker` | Delegated worker (`worker` tool) | Supports `mode: "read_only" \| "write"`, optional `resume: "<agent_id>"` to continue an earlier child session, and optional per-call `thinking_effort`. Fresh `read_only` calls run in parallel; `write` or `resume` calls run serially relative to the parent's serial tools (see [orchestrator.md](orchestrator.md)) |
 
-- Values are `provider/model` and must resolve to a configured model with `tool_calling = true`; an invalid or missing route fails validation with the offending field path (`hybrid.brain`, `hybrid.eye`, or `hybrid.hand`).
-- A role inherits the reasoning effort saved for its target model in `state.toml` `[thinking_efforts]`.
-- Role overrides saved from the model menu (`ModelConfigEdit::SetDelegateRole`) live in `state.toml` and record the `core.toml` baseline they were made against. Editing that baseline, clearing a role, or removing the provider either drops or rebinds the override; an override pointing at a model that no longer exists falls back to the `core.toml` value. Assigning the route that `core.toml` already declares writes no override.
+- Values are `provider/model` and must resolve to a configured model with `tool_calling = true`; an invalid or missing route fails validation with the offending field path (`hybrid.manager` or `hybrid.worker`).
+- `Manager` inherits its model's saved reasoning effort from `state.toml` `[thinking_efforts]`. `Worker` defaults to provider auto (`None`) when `thinking_effort` is omitted by Manager; when Manager passes `thinking_effort`, Orchestrator validates it against `ThinkingCapability` and clamps narrower tiers to the nearest advertised level (tie-break lower).
+- Role edits saved from the model menu (`ModelConfigEdit::SetHybridRoles { manager, worker }`) update `core.default_model` for `manager` and store the `worker` override in `state.toml` (`configured_worker` baseline tracking). Editing that baseline, clearing the role, or removing the provider either drops or rebinds the override; an override pointing at a model that no longer exists falls back to the `core.toml` value. Assigning the route that `core.toml` already declares writes no override.
 - `ConfigState.hybrid` holds the resolved routes (`HybridSnapshot`); `ConfigGetHybrid` and `ConfiguredModels.hybrid` expose the same information as non-sensitive `provider/model` strings.
 
 #### Custom Candidate Presets
@@ -481,7 +479,7 @@ ConfigGetProviders (Command)
 
 `ConfigGetModels` returns `ConfiguredModels` without credentials, including provider instances, preset associations, model routes, Profiles, global policy mode, candidate presets, and sync status. The TUI subscribes to `VelaCore::watch_preset_changes()` for change signals and reads data uniformly via this command.
 
-`ConfigEditModels` carries `ConfiguredModels.revision` and `ModelConfigEdit`. When only toggling the global policy mode, an already-open model menu can still save. If providers, Profiles, or the default Profile changed, Config rejects edits based on the stale revision; the TUI auto-refreshes the model list and waits for user confirmation before resubmitting. `SetDelegateRole` assigns or clears a hybrid role (`eye` / `hand`) and rejects models without tool calling. When adding preset models, `AddPresetModels` also carries the preset content revision and selected model IDs. Config checks the revision, resolves specs, validates the full candidate config, and checks whether disk files changed. Only modified files are replaced, each atomically via a same-directory temporary file. If a multi-file save fails mid-way, Config attempts to roll back already-replaced files that were not modified by another process. On success, it returns the updated model view.
+`ConfigEditModels` carries `ConfiguredModels.revision` and `ModelConfigEdit`. When only toggling the global policy mode, an already-open model menu can still save. If providers, Profiles, or the default Profile changed, Config rejects edits based on the stale revision; the TUI auto-refreshes the model list and waits for user confirmation before resubmitting. `SetHybridRoles` atomically updates `manager` and assigns or clears `worker`, rejecting models without tool calling. When adding preset models, `AddPresetModels` also carries the preset content revision and selected model IDs. Config checks the revision, resolves specs, validates the full candidate config, and checks whether disk files changed. Only modified files are replaced, each atomically via a same-directory temporary file. If a multi-file save fails mid-way, Config attempts to roll back already-replaced files that were not modified by another process. On success, it returns the updated model view.
 
 `ConfigRefreshPresets` immediately checks the network and returns `PresetSyncStatus`. `ConfigReload` re-reads local config and caches. `ModelPresets.revision` increments only when candidate preset content changes; when only candidates or check status change, the runtime config revision stays unchanged. If an enabled model's capabilities, protocol, or URL change, the runtime config revision increments and `ConfigUpdated` is broadcast.
 
@@ -511,7 +509,7 @@ ConfigReload (Command)
 
 #### Section Read-Only Pulls and Runtime Policy Switching
 
-- **Section Read-Only Pulls**: `ConfigGetPolicyRules`, `ConfigGetContextConfig`, `ConfigGetHybrid`, `ConfigGetSkillDirs`, and `ConfigGetMcpServers` allow `Policy`, `Context`, `Orchestrator`, `Skill`, and `MCP` respectively to pull their required section snapshots on demand when receiving `ConfigUpdated` or detecting a stale `config_revision`, without coupling to one another. `ConfigGetHybrid` returns the `HybridSnapshot` used to assign `Brain` / `Eye` / `Hand` roles when a new `Run` starts.
+- **Section Read-Only Pulls**: `ConfigGetPolicyRules`, `ConfigGetContextConfig`, `ConfigGetHybrid`, `ConfigGetSkillDirs`, and `ConfigGetMcpServers` allow `Policy`, `Context`, `Orchestrator`, `Skill`, and `MCP` respectively to pull their required section snapshots on demand when receiving `ConfigUpdated` or detecting a stale `config_revision`, without coupling to one another. `ConfigGetHybrid` returns the `HybridSnapshot` used to assign `Manager` / `Worker` roles when a new `Run` starts.
 - **`ConfigSetPolicyMode`**: Initiated by the control plane / orchestrator to hot-update user-level `core.policy_mode` and broadcast `GlobalPolicyMode`.
 
 #### Control-Plane Message Handling
@@ -547,7 +545,7 @@ Before `BusRuntime` is built at process startup (or as the first assembly step),
    - Each `Profile`'s `model_id` (if suffixed with `:provider_name`) must refer to a Provider and model defined in `providers`, catching typos at startup rather than at chat time;
    - If a `Profile` explicitly sets `model_options.thinking_effort`, the target model must support thinking, and when `supported_efforts` is non-empty it must include that level (`off` always requires explicit inclusion in the list);
    - Any `Profile` specifying `system_prompt_file` must successfully read valid UTF-8 text;
-   - Each `[hybrid]` route (`brain` / `eye` / `hand`) must resolve to a configured model with `tool_calling = true`. `brain` alone only redirects the default model; hybrid delegation activates when `eye` or `hand` is set.
+   - Each `[hybrid]` route (`manager` / `worker`) must resolve to a configured model with `tool_calling = true`. `manager` alone only redirects the default model; hybrid delegation activates when `worker` is set.
 4. **Initial Snapshot Injection**: Injects the validated initial config directly into constructors of `Model`, `Policy`, `Session`, `Gateway`, etc., ensuring the system starts in a consistent state.
 
 ### 6.2 `ProfileId` Resolution and Default Fallback Rules

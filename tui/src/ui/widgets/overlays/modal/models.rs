@@ -120,16 +120,18 @@ impl<'a> ModelPanel<'a> {
         }
         let selected = self.models[self.selected];
         let filtering = !self.query.is_empty();
+        let can_edit_effort =
+            !self.config.model_roles(selected).is_worker_only() && supports_effort(selected);
         if filtering {
-            if supports_effort(selected) {
+            if can_edit_effort {
                 "model-picker-filter-effort-help"
             } else {
                 "model-picker-filter-help"
             }
-        } else if self.config.model_roles(selected).is_worker_only() || !supports_effort(selected) {
-            "model-picker-help"
-        } else {
+        } else if can_edit_effort {
             "model-picker-effort-help"
+        } else {
+            "model-picker-help"
         }
     }
 
@@ -598,6 +600,19 @@ mod tests {
         assert!(
             rows[6].contains("✋ pro") && rows[6].ends_with("auto"),
             "{rows:?}"
+        );
+        let filtered = render(
+            &store,
+            &PickerState {
+                query: "pro".into(),
+                selected: 0,
+            },
+            68,
+            12,
+        );
+        assert!(
+            !filtered.iter().any(|row| row.contains("→ Effort")),
+            "worker-only filtered row must not advertise effort picker: {filtered:?}"
         );
     }
 }

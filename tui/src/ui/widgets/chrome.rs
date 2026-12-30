@@ -401,7 +401,7 @@ fn append_model_status_spans(
     }
 }
 
-/// Formats `provider · model · thinking_effort (· 18.4k/200k)` badge text.
+/// Formats `provider · model · thinking_effort (· W) (· 18.4k/200k)` badge text.
 #[must_use]
 fn format_model_badge(store: &AppStore, include_context: bool) -> Option<String> {
     let model = store.config.active_override.selected_model.as_ref()?;
