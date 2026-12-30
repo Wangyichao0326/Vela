@@ -214,7 +214,7 @@ fn assemble(
                 profile: ProfileSnapshot {
                     profile_id: ProfileId::new("default")?,
                     config_revision: 1,
-                    system_prompt: String::new(),
+                    system_prompt: "Main session instructions".to_owned(),
                     model_id: "m:p".to_owned(),
                     tool_allowlist: allowlist,
                     policy_mode: PolicyMode::WorkspaceAuto,
@@ -257,11 +257,21 @@ fn standard_and_manager_modes_expose_expected_tools_and_hints() -> TestResult {
     let (bus, mut runtime) = start_context(sessions)?;
 
     let std_in = assemble(&bus, "std", ToolFilter::All, SessionRole::Standard, false)?;
+    assert!(
+        std_in
+            .system_prompt
+            .starts_with("Main session instructions")
+    );
     assert!(tool_names(&std_in).contains(&DELEGATE_TASK));
     assert!(!tool_names(&std_in).contains(&WORKER_TOOL));
     assert!(!tool_desc_of(&std_in, "files").contains("hybrid mode"));
 
     let mgr_in = assemble(&bus, "mgr", ToolFilter::All, SessionRole::Manager, false)?;
+    assert!(
+        mgr_in
+            .system_prompt
+            .starts_with("Main session instructions")
+    );
     assert!(tool_names(&mgr_in).contains(&WORKER_TOOL));
     assert!(!tool_names(&mgr_in).contains(&DELEGATE_TASK));
     assert!(tool_desc_of(&mgr_in, "files").contains("worker"));
@@ -276,13 +286,10 @@ fn standard_and_manager_modes_expose_expected_tools_and_hints() -> TestResult {
 
 #[test]
 fn worker_read_only_and_write_modes_gate_edit_mcp_and_delegation() -> TestResult {
-    let sessions = HashMap::from([
-        ("w-ro".to_owned(), meta("w-ro", Some("mgr"))),
-        ("w-rw".to_owned(), meta("w-rw", Some("mgr"))),
-    ]);
+    let sessions = HashMap::from([("w".to_owned(), meta("w", Some("mgr")))]);
     let (bus, mut runtime) = start_context(sessions)?;
 
-    let ro = assemble(&bus, "w-ro", ToolFilter::All, SessionRole::Worker, false)?;
+    let ro = assemble(&bus, "w", ToolFilter::All, SessionRole::Worker, false)?;
     let read_only_names = tool_names(&ro);
     assert!(read_only_names.contains(&"files"));
     assert!(read_only_names.contains(&"shell"));
@@ -296,9 +303,8 @@ fn worker_read_only_and_write_modes_gate_edit_mcp_and_delegation() -> TestResult
             .any(|name| name == "mcp__repo__push")
     );
     assert!(ro.extensions.eligible.iter().any(|name| name == "ext_read"));
-    assert!(ro.system_prompt.contains("Read-Only"));
 
-    let rw = assemble(&bus, "w-rw", ToolFilter::All, SessionRole::Worker, true)?;
+    let rw = assemble(&bus, "w", ToolFilter::All, SessionRole::Worker, true)?;
     let write_names = tool_names(&rw);
     assert!(write_names.contains(&"edit"));
     assert!(!write_names.contains(&WORKER_TOOL));
@@ -309,14 +315,27 @@ fn worker_read_only_and_write_modes_gate_edit_mcp_and_delegation() -> TestResult
             .iter()
             .any(|name| name == "mcp__repo__push")
     );
-    assert!(rw.system_prompt.contains("Worker · Write"));
-    assert!(
-        rw.system_prompt
-            .contains("resumed an earlier read-only survey")
-    );
+    assert_worker_prompts(&ro, &rw);
 
     let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
     Ok(())
+}
+
+fn assert_worker_prompts(ro: &ModelInput, rw: &ModelInput) {
+    assert!(ro.system_prompt.contains("Worker · Read-Only"));
+    assert!(ro.system_prompt.contains("only for read-only commands"));
+    assert!(!ro.system_prompt.contains("## Editing files"));
+    assert!(rw.system_prompt.contains("Worker · Write"));
+    assert!(rw.system_prompt.contains("## Editing files"));
+    assert!(!rw.system_prompt.contains("Worker · Read-Only"));
+    assert!(!rw.system_prompt.contains("only for read-only commands"));
+    for prompt in [&ro.system_prompt, &rw.system_prompt] {
+        assert!(prompt.starts_with("# Vela Worker"));
+        assert!(!prompt.contains("Main session instructions"));
+        assert!(!prompt.contains("## Hybrid Delegation"));
+        assert!(prompt.contains("/tmp/ws"));
+        assert!(prompt.contains("## Shell"));
+    }
 }
 
 #[test]

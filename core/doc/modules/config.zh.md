@@ -125,7 +125,7 @@ ConfigState
 ├── model_settings: ModelSettings             // 用户级预设与自动更新设置
 ├── core: CoreConfig
 │   ├── default_profile: ProfileId             // 未显式传 profile_id 时使用，默认 "default"
-│   ├── subagent_profile: Option<ProfileId>    // 单层只读 SubAgent 的基础 Profile（缺省沿用父会话 Profile；运行期强制剥离改文件工具并只收紧不放宽）
+│   ├── subagent_profile: Option<ProfileId>    // 单层只读 SubAgent 的基础 Profile（缺省沿用父会话设置，排除 `system_prompt`。只有独立的 Profile 可追加子会话指令）
 │   ├── max_concurrent_subagents_per_step: u32 // 单步内允许同时活跃的 SubAgent 上限（默认 4，超出在步内队列滚动拉起）
 │   ├── max_active_runs: u32                   // Orchestrator 全局同时活跃 Run 总上限（默认 32）
 │   ├── policy_mode: Option<PolicyMode>        // 用户级权限模式，支持 interactive、workspace_auto、full_auto；未配置时回落到 Profile 模式（内置默认 workspace_auto）

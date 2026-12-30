@@ -105,7 +105,7 @@ RunStartReply
 
 命令接收 `policy_mode` 和可选的 `session_id`。指定会话时，更新该会话中正在启动或运行的任务。省略会话时，保存用户级 `[core].policy_mode` 并用所选模式更新所有活跃运行。等待中的工具审批会重新评估。
 
-新一轮启动时按 `RunStart.policy_mode`、全局模式、Profile 模式的顺序取值；三者都未设置时取 `WorkspaceAuto`（`PolicyMode::default()`）。子代理继续受父运行和已配置的子代理 Profile 约束；混合模式下的 `Worker` 子会话继承父 Profile 与权限模式，只替换模型路由、可选的单次 `thinking_effort` 和工具权限（`read_only` / `write`）。
+新一轮启动时按 `RunStart.policy_mode`、全局模式、Profile 模式的顺序取值；三者都未设置时取 `WorkspaceAuto`（`PolicyMode::default()`）。子代理继续受父运行和已配置的子代理 Profile 约束；混合模式下的 `Worker` 使用独立系统提示词，沿用父会话的权限模式和步数上限。模型路由、可选的 `thinking_effort` 和工具权限按本次委派确定。
 
 #### `RunCancel`（取消指定运行）
 
@@ -262,7 +262,7 @@ StepPhase
      - **只读委派组（全新只读 `worker` / `delegate_task`，全部合法项并行派生，不经过 `Tool`）**：
        1. **单层与白名单守卫**：若当前 Run 本身已是子 Run（`parent_run_id.is_some()`），或父 `profile.tool_allowlist` 未允许委派（混合 `Manager` 会话为 `worker`；`Standard` 会话为 `delegate_task`），不创建子会话，直接写入 Tier 1 `ToolNotFound`；
        2. **本地参数校验**：校验任务指令入参（以及 `worker` 的可选 `mode`、`resume`、`thinking_effort`），不合法直接写入 Tier 1 `InvalidToolArgs`；
-       3. **子 Profile 合成**：混合运行将 `Worker` 子会话路由到 `hybrid.worker`，按 `ThinkingCapability` 校验/收敛 Manager 传入的可选 `thinking_effort`（省略时走供应商自动档 `None`），并继承父 Profile、权限模式与 `max_steps`；`Standard` 运行仍走 `core.subagent_profile` 路径，`policy_mode = max_strict(parent.policy_mode, child.policy_mode)`。无论哪种路径，基础 `files` 和 `shell` 始终可用，`allow_write == false` 时强制屏蔽 `edit` 与 `mcp__*`，**所有子会话都禁止任何委派工具**，其余可选工具取“角色基线 ∩ 父 `tool_allowlist` ∩ 子 `tool_allowlist`”交集（配置了 `subagent_profile` 时再取交集）；
+       3. **子 Profile 合成**：混合运行将 `Worker` 子会话路由到 `hybrid.worker`，按 `ThinkingCapability` 校验/收敛 Manager 传入的可选 `thinking_effort`（省略时走供应商自动档 `None`），沿用父 Profile 的运行设置，排除 `system_prompt`；`Standard` 运行仍走 `core.subagent_profile` 路径，`policy_mode = max_strict(parent.policy_mode, child.policy_mode)`。无论哪种路径，基础 `files` 和 `shell` 始终可用，`allow_write == false` 时强制屏蔽 `edit` 与 `mcp__*`，**所有子会话都禁止任何委派工具**，其余可选工具取“角色基线 ∩ 父 `tool_allowlist` ∩ 子 `tool_allowlist`”交集（配置了 `subagent_profile` 时再取交集）；
        4. **有界并行创建并拉起子 Run**：对组内全部合法全新只读项按 `core.max_concurrent_subagents_per_step` 上限（如默认 `4`）并发向 `Session` 发送 `SessionCreate`（同时受全局 `core.max_active_runs` 约束，超出部分暂存于 `pending_children` 随子 Run 完成滚动补位）→ 继承 `root_session_id` 与 `working_directory`，写入 `parent_session_id`、`parent_run_id` → 合成上述子 `ProfileSnapshot` → 在 `Orchestrator` 内直接分配 `child_run_id`、登记 `SessionLocks` 与 `ActiveRuns[child_run_id]`（标记 `parent_link = Some((parent_run_id, slot_idx))`、`role = Worker | Standard`、`allow_write`，仅根 Run 携带新的 `HybridSnapshot`）→ 广播子 Run 的 `RunStarted` 并落盘任务输入。底层 LLM 请求并发与排队上限由 `Model` 按 Provider 透明管控；
        5. **有界并行，无总超时预算调整**：启动该批并行子 Run 时不调整父 Run 的任何计时参数；子 Run 各自独立推进，父 Run 仅在内存中等待子 Run 收口（无墙钟总超时，长任务可自然持续）。
        6. **内存直连收口**：任一子 Run 在 `Orchestrator` 内部走到最终 `SessionCommitStep` `Ack`、完成 `SessionFinishRun` 并释放自身锁后，直接按 `parent_link` 在内存中向父 `RunState.results[slot_idx]` 写入结果——成功时直接取内存中的子 Run 最终 `assistant_message` 文本构造 `ToolOutcome::Success`（`worker` 调用在首行附加 `[agent_id=<child_session_id>]` 供 `Manager` 后续 `resume`）；启动或执行失败返回 `SubAgentFailed`，取消返回不可重试的 `ToolCancelled` 并在消息中保留原因。

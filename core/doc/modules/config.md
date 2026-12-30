@@ -125,7 +125,7 @@ ConfigState
 ├── model_settings: ModelSettings              // User-level presets and auto-update settings
 ├── core: CoreConfig
 │   ├── default_profile: ProfileId             // Used when profile_id is omitted; defaults to "default"
-│   ├── subagent_profile: Option<ProfileId>    // Base Profile for single-level read-only SubAgent (defaults to parent Profile; mutating file tools stripped at runtime)
+│   ├── subagent_profile: Option<ProfileId>    // Base Profile for single-level read-only SubAgent (defaults to parent settings except `system_prompt`. Only a distinct Profile adds child instructions)
 │   ├── max_concurrent_subagents_per_step: u32 // Max active SubAgents per step (default 4; excess queued and rolled in-step)
 │   ├── max_active_runs: u32                   // Global max concurrent active Runs in Orchestrator (default 32)
 │   ├── policy_mode: Option<PolicyMode>        // User-level policy mode: interactive, workspace_auto, full_auto; falls back to Profile mode (built-in default workspace_auto)

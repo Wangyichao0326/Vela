@@ -10,7 +10,7 @@ use vela_protocol::contracts::tool::{
     DiscoveryPage, INVOKE_TOOL, ToolDescriptorSummary, ToolExecutionMode, WEB_SEARCH,
 };
 use vela_protocol::{
-    ConversationMessage, ModelCapabilities, RetentionPolicy, ToolOutcome, ToolSchema,
+    ConversationMessage, ModelCapabilities, RetentionPolicy, SessionRole, ToolOutcome, ToolSchema,
 };
 
 use super::AssemblyJobInput;
@@ -21,7 +21,7 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
     let profile = &input.request.profile;
     let child = input.session.is_sub_session();
     let role = effective_role(child, input.request.role);
-    let allow_write = role == vela_protocol::SessionRole::Worker && input.request.allow_write;
+    let allow_write = role == SessionRole::Worker && input.request.allow_write;
     let workspace_root = input
         .session
         .meta
@@ -30,15 +30,16 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         .into_owned();
     let key = PromptKey {
         // Bump when static tool guidance changes so persisted sessions receive the new prompt.
-        version: if cfg!(any(windows, target_os = "macos")) {
-            4
-        } else {
-            3
-        },
+        version: 6,
         platform: std::env::consts::OS.into(),
         profile: profile.profile_id.clone(),
         model: profile.model_id.clone(),
-        instructions: profile.system_prompt.clone(),
+        // Only legacy Standard children can have a dedicated subagent profile.
+        instructions: if child && input.request.role != SessionRole::Standard {
+            String::new()
+        } else {
+            profile.system_prompt.clone()
+        },
         workspace_root: workspace_root.clone(),
         filter: profile.tool_allowlist.clone(),
         child,
@@ -73,7 +74,7 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
     });
     Arc::new(StaticPrompt {
         system_prompt: build_system_prompt(
-            &profile.system_prompt,
+            &key.instructions,
             role,
             allow_write,
             &tools,

@@ -32,7 +32,7 @@ use crate::service::{OrchestratorServiceState, ReplyTargetRoute, allocate_run_id
 
 enum ChildProfileStep {
     FetchProfile(ProfileId, TraceContext),
-    UseParentProfile,
+    LaunchWorker,
 }
 
 pub(crate) struct ChildSettlementInfo<'a> {
@@ -424,13 +424,8 @@ fn advance_after_session_ready(
         ChildProfileStep::FetchProfile(profile_id, trace) => {
             request_subagent_profile(ctx, parent_run_id, child_task_id, profile_id, trace);
         }
-        ChildProfileStep::UseParentProfile => {
-            if let Some(base_profile) = ctx.state.runs.get(parent_run_id).map(|r| r.profile.clone())
-            {
-                launch_child_run(ctx, parent_run_id, child_task_id, &base_profile);
-            } else {
-                ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
-            }
+        ChildProfileStep::LaunchWorker => {
+            launch_child_run(ctx, parent_run_id, child_task_id, None);
         }
     }
 }
@@ -471,7 +466,7 @@ fn record_child_session_and_check_profile(
     let role = *role;
     *child_session_id = Some(session_id);
     if role == SessionRole::Worker {
-        return Some(ChildProfileStep::UseParentProfile);
+        return Some(ChildProfileStep::LaunchWorker);
     }
     let profile_id = ctx
         .state
@@ -502,7 +497,9 @@ pub(crate) fn handle_subagent_profile_reply(
     payload: Result<Result<ProfileSnapshot, SystemError>, BusError>,
 ) {
     match flatten_reply(payload) {
-        Ok(base_profile) => launch_child_run(ctx, parent_run_id, child_task_id, &base_profile),
+        Ok(base_profile) => {
+            launch_child_run(ctx, parent_run_id, child_task_id, Some(&base_profile));
+        }
         Err(err) => fail_spawning_child(ctx, parent_run_id, child_task_id, err.to_string()),
     }
 }
@@ -511,7 +508,7 @@ fn launch_child_run(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
     child_task_id: u64,
-    base_child_profile: &ProfileSnapshot,
+    base_child_profile: Option<&ProfileSnapshot>,
 ) {
     let Some((child_run, input, parent_tool_call_id)) =
         build_and_register_child_run(ctx, parent_run_id, child_task_id, base_child_profile)
@@ -569,7 +566,7 @@ impl ChildLaunch {
 fn resolve_child_profile(
     parent: &RunState,
     has_subagent_profile: bool,
-    base_child_profile: &ProfileSnapshot,
+    base_child_profile: Option<&ProfileSnapshot>,
     launch: &ChildLaunch,
 ) -> Result<
     (
@@ -596,6 +593,7 @@ fn resolve_child_profile(
             None,
         ))
     } else {
+        let base_child_profile = base_child_profile.ok_or("missing legacy subagent profile")?;
         let limit = has_subagent_profile.then_some(base_child_profile.policy_mode);
         let mode = limit.map_or(parent.policy_mode, |l| parent.policy_mode.strictest(l));
         Ok((
@@ -707,7 +705,7 @@ fn build_and_register_child_run(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
     child_task_id: u64,
-    base_child_profile: &ProfileSnapshot,
+    base_child_profile: Option<&ProfileSnapshot>,
 ) -> Option<(RunState, ConversationMessage, ToolCallId)> {
     let has_subagent_profile = ctx.state.config.subagent_profile.is_some();
     let launch = take_spawning_child(ctx, parent_run_id, child_task_id)?;

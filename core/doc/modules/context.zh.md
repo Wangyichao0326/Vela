@@ -238,6 +238,7 @@ flowchart TD
    - `Context` 根据 `SessionMeta.parent_session_id`、`ContextAssemble.role` 与 `ContextAssemble.allow_write` 推导有效角色：子会话为 `Worker`（`allow_write = false` 为只读，`allow_write = true` 为可写）；根会话在混合模式下为 `Manager`，否则为 `Standard`。子代理严格只有一层且无嵌套：
      - **主会话（`Standard`）**：在 `tool_allowlist` 允许时注入 `delegate_task` 工具并在系统提示中引导模型——遇到跨多文件大范围排查、多路并行独立调研或高噪音检索子任务时，优先通过 `delegate_task`（支持单步并发）下发**自包含的完整任务指令**（附明目标路径、约束与期望结论格式）给只读子 Run，主会话只接收结构化结论，从源头隔离探索噪音；
      - **混合 Manager（`Manager`）**：暴露 `worker`（隐藏 `delegate_task`）。提示词将其定位为规划/编排/评审者（`Manager -> Worker`），引导在范围清晰时直接派发 `mode = "write"`，或并行 `read_only` 调研后通过 `resume = "<agent_id>"` 无缝升级为 `mode = "write"`，避免重复读文件；
+   - **Worker 系统提示词**来自 `vela-context/prompts/worker.md`，再按本次运行模式和可用工具补充说明。Manager 在任务中写明约束和验收条件。恢复会话时，Worker 复用历史，按本次模式执行。只有旧版 `delegate_task` 可以通过独立的 `core.subagent_profile` 追加专用指令。
    - **只读 Worker 子会话（`parent_session_id` 存在、`role = Worker`、`allow_write = false`）**：聚焦的只读调研分支，提示词要求 shell 仅执行只读命令，**不暴露 `edit`、任何委派工具与 `mcp__*`**，跳过主会话分支引导，任务结束时将带证据的精简结论（路径、行范围、符号、`[version=...]` 标签）交回父会话；
    - **可写 Worker 子会话（`parent_session_id` 存在、`role = Worker`、`allow_write = true`）**：聚焦的执行分支，拥有 `files`、`edit`、`shell` 及包含 `mcp__*` 的非主会话扩展；**委派工具全部隐藏**。提示词要求在由只读调研续聊进入时直接复用已读文件与 `[version=...]` 标签，不超出委派范围、执行指定验证，并回报改动文件、摘要、验证输出与阻塞点。
 2. **压缩后的恢复**。当摘要覆盖本轮用户请求时，从 `WorkingState.goal` 恢复目标。按原有位置还原未被摘要覆盖的技能和工具定义。普通工具循环以实际结果收尾，不追加临时进度卡。

@@ -323,7 +323,12 @@ pub(crate) fn synthesize_restricted_subagent_profile(
     ProfileSnapshot {
         profile_id: base_child.profile_id.clone(),
         config_revision: base_child.config_revision,
-        system_prompt: base_child.system_prompt.clone(),
+        // Only a dedicated legacy subagent profile supplies child instructions.
+        system_prompt: if base_child.profile_id == parent.profile_id {
+            String::new()
+        } else {
+            base_child.system_prompt.clone()
+        },
         model_id: base_child.model_id.clone(),
         tool_allowlist: restricted_allowlist,
         policy_mode: parent.policy_mode.strictest(base_child.policy_mode),
@@ -345,7 +350,8 @@ pub(crate) fn synthesize_worker_profile(
     ProfileSnapshot {
         profile_id: parent.profile_id.clone(),
         config_revision: parent.config_revision,
-        system_prompt: parent.system_prompt.clone(),
+        // Context supplies the worker prompt independently of the manager profile.
+        system_prompt: String::new(),
         model_id: route.model_id.clone(),
         tool_allowlist: delegation_denylist(extra)
             .tighten(&parent.tool_allowlist)
@@ -402,7 +408,7 @@ mod tests {
         ProfileSnapshot {
             profile_id: ProfileId::new("p").unwrap_or_else(|e| unreachable!("{e}")),
             config_revision: 1,
-            system_prompt: String::new(),
+            system_prompt: "Parent instructions".to_owned(),
             model_id: "m:p".to_owned(),
             tool_allowlist: allowlist,
             policy_mode,
@@ -461,6 +467,7 @@ mod tests {
             },
         };
         let ro = synthesize_worker_profile(&parent, &route, false, Some(ThinkingEffort::Medium));
+        assert_eq!(ro.system_prompt, "");
         assert_eq!(ro.model_id, "flash:p");
         assert_eq!(ro.model_options.thinking_effort, Some(ThinkingEffort::Low));
         assert!(!ro.tool_allowlist.allows("edit"));
@@ -468,6 +475,7 @@ mod tests {
         assert!(!ro.tool_allowlist.allows("delegate_task"));
 
         let rw = synthesize_worker_profile(&parent, &route, true, None);
+        assert_eq!(rw.system_prompt, "");
         assert_eq!(rw.model_options.thinking_effort, None);
         assert!(rw.tool_allowlist.allows("files"));
         assert!(rw.tool_allowlist.allows("shell"));
@@ -480,12 +488,23 @@ mod tests {
     fn child_files_and_shell_are_available_but_edit_stays_disabled() {
         let parent = profile(PolicyMode::Interactive, ToolFilter::All);
         let restricted = synthesize_restricted_subagent_profile(&parent, &parent);
+        assert_eq!(restricted.system_prompt, "");
         assert!(restricted.tool_allowlist.allows("files"));
         assert!(restricted.tool_allowlist.allows("shell"));
         assert!(restricted.tool_allowlist.allows("web_search"));
         assert!(!restricted.tool_allowlist.allows("edit"));
         assert!(!restricted.tool_allowlist.allows("worker"));
         assert!(!restricted.tool_allowlist.allows("delegate_task"));
+    }
+
+    #[test]
+    fn dedicated_legacy_profile_keeps_its_own_instructions() {
+        let parent = profile(PolicyMode::Interactive, ToolFilter::All);
+        let mut child = parent.clone();
+        child.profile_id = ProfileId::new("researcher").unwrap_or_else(|e| unreachable!("{e}"));
+        child.system_prompt = "Cite primary sources".to_owned();
+        let restricted = synthesize_restricted_subagent_profile(&parent, &child);
+        assert_eq!(restricted.system_prompt, child.system_prompt);
     }
 
     #[test]

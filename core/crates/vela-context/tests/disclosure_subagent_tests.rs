@@ -417,7 +417,8 @@ fn sub_session_filters_restricted_tools_and_keeps_small_catalog_dynamic()
     assert!(names.contains(&"files"));
     assert!(!names.contains(&"eng_0"));
     assert_eq!(out.extensions.eligible.len(), 3);
-    assert!(out.system_prompt.contains("Sub-Session Focus"));
+    assert!(out.system_prompt.contains("Worker · Read-Only"));
+    assert!(out.system_prompt.contains("Base rules."));
 
     let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(2));
     Ok(())
