@@ -132,10 +132,80 @@ impl TokenUsage {
         Self::add_optional(&mut self.reasoning_tokens, other.reasoning_tokens);
     }
 
+    /// Returns the prefix cache hit ratio (`cached_tokens / input_tokens`), if reported.
+    ///
+    /// Expects normalized `input_tokens` that already include cached reads and writes. Steps
+    /// that omit `cached_tokens` still count in the denominator after [`Self::accumulate`], so
+    /// an aggregated ratio reads as a conservative lower bound.
+    #[must_use]
+    pub fn cache_hit_ratio(&self) -> Option<f64> {
+        let cached = self.cached_tokens?;
+        if self.input_tokens == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        Some(((cached as f64) / (self.input_tokens as f64)).clamp(0.0, 1.0))
+    }
+
+    /// Returns the reasoning share of output tokens (`reasoning_tokens / output_tokens`), if reported.
+    ///
+    /// Expects normalized `output_tokens` that already include reasoning tokens; like
+    /// [`Self::cache_hit_ratio`], an aggregated ratio is a lower bound.
+    #[must_use]
+    pub fn reasoning_ratio(&self) -> Option<f64> {
+        let reasoning = self.reasoning_tokens?;
+        if self.output_tokens == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        Some(((reasoning as f64) / (self.output_tokens as f64)).clamp(0.0, 1.0))
+    }
+
     fn add_optional(target: &mut Option<u64>, delta: Option<u64>) {
         if let Some(val) = delta {
             *target = Some(target.unwrap_or(0).saturating_add(val));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TokenUsage;
+
+    #[test]
+    fn token_usage_ratios_handle_missing_zero_and_clamping() {
+        assert_eq!(TokenUsage::default().cache_hit_ratio(), None);
+        assert_eq!(TokenUsage::default().reasoning_ratio(), None);
+
+        let zero_denom = TokenUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: Some(0),
+            cache_write_tokens: Some(10),
+            reasoning_tokens: Some(5),
+        };
+        assert_eq!(zero_denom.cache_hit_ratio(), None);
+        assert_eq!(zero_denom.reasoning_ratio(), None);
+
+        let sample = TokenUsage {
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cached_tokens: Some(750),
+            cache_write_tokens: Some(250),
+            reasoning_tokens: Some(200),
+        };
+        assert_eq!(sample.cache_hit_ratio(), Some(0.75));
+        assert_eq!(sample.reasoning_ratio(), Some(0.4));
+
+        let overflow = TokenUsage {
+            input_tokens: 100,
+            output_tokens: 100,
+            cached_tokens: Some(150),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(150),
+        };
+        assert_eq!(overflow.cache_hit_ratio(), Some(1.0));
+        assert_eq!(overflow.reasoning_ratio(), Some(1.0));
     }
 }
 

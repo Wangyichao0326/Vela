@@ -517,6 +517,22 @@ fn record_terminal_success(
         ttft_ms: attempt_timing.ttft.map(duration_to_ms),
         decode_ms: attempt_timing.decode.map(duration_to_ms),
     };
+    tracing::debug!(
+        provider = %ctx.route.provider_name,
+        model = %ctx.route.wire_model_id,
+        visibility = ?ctx.request.visibility,
+        duration_ms,
+        ttft_ms = ?timing.ttft_ms,
+        decode_ms = ?timing.decode_ms,
+        input_tokens = usage.input_tokens,
+        output_tokens = usage.output_tokens,
+        cached_tokens = ?usage.cached_tokens,
+        cache_write_tokens = ?usage.cache_write_tokens,
+        reasoning_tokens = ?usage.reasoning_tokens,
+        cache_hit_ratio = ?usage.cache_hit_ratio(),
+        reasoning_ratio = ?usage.reasoning_ratio(),
+        "model request completed"
+    );
     emit_finished_if_visible(&ctx.as_meta(), ctx.route, Some(usage), Some(timing), true);
 }
 

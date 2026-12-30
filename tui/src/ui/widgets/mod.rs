@@ -62,10 +62,39 @@ pub fn fill_surface(buf: &mut Buffer, area: Rect, style: Style) {
     }
 }
 
+/// Formats a token count with a compact `k` suffix, truncating to one decimal.
+///
+/// Counts below 1,000 are printed verbatim; larger counts never round up, so a usage badge
+/// cannot overstate consumption (`4_299` renders as `4.2k`).
+#[must_use]
+pub fn format_k(tokens: u64) -> String {
+    if tokens >= 1_000 {
+        let tenths = tokens / 100;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            format!("{whole}k")
+        } else {
+            format!("{whole}.{frac}k")
+        }
+    } else {
+        tokens.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::style::Color;
+
+    #[test]
+    fn format_k_truncates_instead_of_rounding() {
+        assert_eq!(format_k(0), "0");
+        assert_eq!(format_k(999), "999");
+        assert_eq!(format_k(1_000), "1k");
+        assert_eq!(format_k(4_299), "4.2k");
+        assert_eq!(format_k(20_000), "20k");
+    }
 
     #[test]
     fn opaque_surface_over_a_wide_character_updates_its_left_edge() {

@@ -101,6 +101,11 @@ fn hash_timeline_item(item: &TimelineItem, now: Instant, hasher: &mut impl Hashe
             metrics.approval_wait_ms.hash(hasher);
             metrics.llm.tps_tokens.hash(hasher);
             metrics.llm.tps_duration_ms.hash(hasher);
+            metrics.llm.usage.input_tokens.hash(hasher);
+            metrics.llm.usage.output_tokens.hash(hasher);
+            metrics.llm.usage.cached_tokens.hash(hasher);
+            metrics.llm.usage.cache_write_tokens.hash(hasher);
+            metrics.llm.usage.reasoning_tokens.hash(hasher);
         }
     }
 }

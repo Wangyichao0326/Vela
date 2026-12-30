@@ -4213,6 +4213,140 @@ fn completed_run_renders_duration_and_tps_footer_in_both_languages()
 }
 
 #[test]
+fn run_metrics_renders_cache_and_reasoning_stats_and_truncates_gracefully()
+-> Result<(), Box<dyn std::error::Error>> {
+    use vela_tui::state::{LlmRunStats, RunCompletionMetrics};
+
+    let origin = Instant::now();
+    let mut store = AppStore::with_tui_config(TuiConfig::default());
+    store.config.tui_config.ui.language = UiLanguage::Chinese;
+    store.ui_view.scene = SceneState::Workspace;
+    let meta = dummy_meta("sess-usage-metrics", "Usage", "/repo").ok_or("metadata")?;
+    let sid = meta.session_id.clone();
+    let run_id = RunId::new("run-usage-metrics")?;
+    store
+        .sessions
+        .session_states
+        .insert(sid.clone(), SessionState::from_meta(meta));
+    store.sessions.active_session_id = Some(sid.clone());
+
+    // Rewrites the trailing footer so one store can serve every scenario below.
+    let push_metrics = |store: &mut AppStore, metrics: RunCompletionMetrics| {
+        let Some(ws) = store.sessions.session_states.get_mut(&sid) else {
+            return;
+        };
+        ws.timeline_mut().pop();
+        ws.timeline_mut().push(TimelineItem::RunMetrics {
+            id: TimelineItemId::next(),
+            run_id: run_id.clone(),
+            metrics,
+        });
+    };
+    push_metrics(
+        &mut store,
+        RunCompletionMetrics {
+            total_duration_ms: 5_000,
+            approval_wait_ms: 0,
+            llm: LlmRunStats {
+                tps_tokens: 400,
+                tps_duration_ms: 4_000,
+                usage: TokenUsage {
+                    input_tokens: 20_000,
+                    output_tokens: 2_000,
+                    cached_tokens: Some(15_000),
+                    cache_write_tokens: Some(4_200),
+                    reasoning_tokens: Some(1_200),
+                },
+                ..LlmRunStats::default()
+            },
+        },
+    );
+
+    let mut visual =
+        VisualRuntime::with_seed_and_origin(DEFAULT_STARFIELD_SEED, origin, ColorDepth::TrueColor);
+    let (zh_buf, _) = render_to_buffer(100, 12, &store, &mut visual, origin);
+    assert!(
+        buffer_all_text(&zh_buf)
+            .contains("✓ 用时 5.0s · 100.0 tok/s · 缓存 75% · 写缓存 4.2k · 思考 1.2k (60%)")
+    );
+    store.config.tui_config.ui.language = UiLanguage::English;
+    let (en_buf, _) = render_to_buffer(100, 12, &store, &mut visual, origin);
+    assert!(
+        buffer_all_text(&en_buf)
+            .contains("✓ 5.0s · 100.0 tok/s · cache 75% · cache write 4.2k · think 1.2k (60%)")
+    );
+    let en_row = (1..en_buf.area.height)
+        .find(|&row| buffer_row_text(&en_buf, row).contains("think 1.2k (60%)"))
+        .ok_or("missing English metrics row")?;
+    // 100-col centered viewport ends its 88-col reading column at col 94.
+    assert_eq!(buffer_row_text(&en_buf, en_row).trim_end().width(), 94);
+
+    // 40 cols leave a 32-col budget: the cache segment stays, cache write and think drop.
+    let (mid_buf, _) = render_to_buffer(40, 12, &store, &mut visual, origin);
+    let mid_text = buffer_all_text(&mid_buf);
+    assert!(mid_text.contains("✓ 5.0s · 100.0 tok/s · cache 75%"));
+    assert!(!mid_text.contains("cache write") && !mid_text.contains("think"));
+
+    // 36 cols shrink the budget to 28, which no longer fits the cache segment either.
+    let (narrow_buf, _) = render_to_buffer(36, 12, &store, &mut visual, origin);
+    let narrow_row = (1..narrow_buf.area.height)
+        .find(|&row| buffer_row_text(&narrow_buf, row).contains("✓ 5.0s · 100.0 tok/s"))
+        .ok_or("missing narrow metrics row")?;
+    let narrow_row_text = buffer_row_text(&narrow_buf, narrow_row);
+    assert!(!narrow_row_text.contains("cache 75%"));
+    assert!(
+        narrow_row_text.trim_end().width() <= 36,
+        "narrow metrics row must stay inside the viewport: {narrow_row_text:?}"
+    );
+
+    // An explicitly reported zero cache read keeps the 0% segment visible.
+    push_metrics(
+        &mut store,
+        RunCompletionMetrics {
+            total_duration_ms: 2_000,
+            llm: LlmRunStats {
+                usage: TokenUsage {
+                    input_tokens: 1_000,
+                    output_tokens: 100,
+                    cached_tokens: Some(0),
+                    ..TokenUsage::default()
+                },
+                ..LlmRunStats::default()
+            },
+            ..RunCompletionMetrics::default()
+        },
+    );
+    let (miss_buf, _) = render_to_buffer(100, 12, &store, &mut visual, origin);
+    let miss_text = buffer_all_text(&miss_buf);
+    assert!(
+        miss_text.contains("✓ 2.0s · cache 0%")
+            && !miss_text.contains("cache write")
+            && !miss_text.contains("think")
+    );
+
+    // Reasoning tokens without a usable output denominator fall back to a bare count.
+    push_metrics(
+        &mut store,
+        RunCompletionMetrics {
+            total_duration_ms: 1_000,
+            llm: LlmRunStats {
+                usage: TokenUsage {
+                    reasoning_tokens: Some(1_200),
+                    ..TokenUsage::default()
+                },
+                ..LlmRunStats::default()
+            },
+            ..RunCompletionMetrics::default()
+        },
+    );
+    let (bare_buf, _) = render_to_buffer(100, 12, &store, &mut visual, origin);
+    let bare_text = buffer_all_text(&bare_buf);
+    assert!(bare_text.contains("✓ 1.0s · think 1.2k"));
+    assert!(!bare_text.contains("think 1.2k ("));
+    Ok(())
+}
+
+#[test]
 fn shell_advisory_renders_an_amber_notice_instead_of_a_red_error()
 -> Result<(), Box<dyn std::error::Error>> {
     let now = Instant::now();

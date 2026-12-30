@@ -21,7 +21,7 @@ use crate::ui::theme::ThemePalette;
 
 use super::markdown::truncate_with_ellipsis;
 use super::sidebar::render_sidebar_tips;
-use super::{fill_surface, paint_line, rect_to_area};
+use super::{fill_surface, format_k, paint_line, rect_to_area};
 
 const VERSION_INSET: u16 = 2;
 const CLEAR_TIP_THRESHOLD: usize = 100;
@@ -428,19 +428,4 @@ fn format_model_badge(store: &AppStore, include_context: bool) -> Option<String>
     }
 
     Some(badge)
-}
-
-fn format_k(tokens: u64) -> String {
-    if tokens >= 1_000 {
-        let tenths = (tokens * 10) / 1_000;
-        let whole = tenths / 10;
-        let frac = tenths % 10;
-        if frac == 0 {
-            format!("{whole}k")
-        } else {
-            format!("{whole}.{frac}k")
-        }
-    } else {
-        tokens.to_string()
-    }
 }

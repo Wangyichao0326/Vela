@@ -1,5 +1,7 @@
 //! User messages, assistant turns and thinking blocks.
 
+use std::borrow::Cow;
+
 use crate::ui::widgets::selection::RenderedLine;
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -10,6 +12,7 @@ use crate::i18n;
 use crate::state::store::composer::{decode_file_prefix, file_reference_ranges};
 use crate::state::store::{RunCompletionMetrics, TimelineItem};
 use crate::ui::theme::ThemePalette;
+use crate::ui::widgets::format_k;
 
 use super::super::super::markdown::{mapped_spans, render_mapped_markdown, truncate_with_ellipsis};
 use super::{CardRenderCtx, SPEAKER_RAIL, attach_gutter_rail, format_duration_1dp};
@@ -164,29 +167,8 @@ pub(super) fn render_run_metrics(
         "timeline-run-duration",
         &[("duration", &duration)],
     );
-    let tps_text = metrics.tps().map(|tps| {
-        let formatted = format!("{tps:.1}");
-        i18n::format(ctx.language, "timeline-run-tps", &[("tps", &formatted)]).into_owned()
-    });
-    let sep = " · ";
-    let duration_w = duration_text.width();
-    let (body_spans, body_w) = if let Some(tps_text) = tps_text
-        && duration_w + sep.width() + tps_text.width() <= budget
-    {
-        let width = duration_w + sep.width() + tps_text.width();
-        (
-            vec![
-                Span::styled(duration_text.into_owned(), ctx.palette.text_muted()),
-                Span::styled(sep, Style::new().fg(ctx.palette.fg_subtle)),
-                Span::styled(tps_text, ctx.palette.text_muted()),
-            ],
-            width,
-        )
-    } else {
-        let clipped = truncate_with_ellipsis(&duration_text, budget);
-        let width = clipped.width();
-        (vec![Span::styled(clipped, ctx.palette.text_muted())], width)
-    };
+    let extras = collect_run_metric_extras(metrics, ctx.language);
+    let (body_spans, body_w) = layout_run_metric_segments(&duration_text, extras, budget, ctx);
     let pad = ctx.width.saturating_sub(badge.width() + body_w);
     let mut spans = Vec::with_capacity(2 + body_spans.len());
     if pad > 0 {
@@ -198,6 +180,88 @@ pub(super) fn render_run_metrics(
     ));
     spans.extend(body_spans);
     vec![RenderedLine::from(spans)]
+}
+
+fn collect_run_metric_extras(
+    metrics: &RunCompletionMetrics,
+    language: UiLanguage,
+) -> Vec<Cow<'static, str>> {
+    let mut segments = Vec::with_capacity(4);
+    if let Some(tps) = metrics.tps() {
+        let formatted = format!("{tps:.1}");
+        segments.push(i18n::format(
+            language,
+            "timeline-run-tps",
+            &[("tps", &formatted)],
+        ));
+    }
+    let usage = &metrics.llm.usage;
+    if let Some(ratio) = usage.cache_hit_ratio() {
+        let rate = format!("{:.0}", ratio * 100.0);
+        segments.push(i18n::format(
+            language,
+            "timeline-run-cache",
+            &[("rate", &rate)],
+        ));
+    }
+    if let Some(write_tokens) = usage.cache_write_tokens.filter(|&tokens| tokens > 0) {
+        let tokens = format_k(write_tokens);
+        segments.push(i18n::format(
+            language,
+            "timeline-run-cache-write",
+            &[("tokens", &tokens)],
+        ));
+    }
+    if let Some(reasoning) = usage.reasoning_tokens.filter(|&tokens| tokens > 0) {
+        let tokens = format_k(reasoning);
+        let text = if let Some(ratio) = usage.reasoning_ratio() {
+            let rate = format!("{:.0}", ratio * 100.0);
+            i18n::format(
+                language,
+                "timeline-run-reasoning",
+                &[("tokens", &tokens), ("rate", &rate)],
+            )
+        } else {
+            i18n::format(
+                language,
+                "timeline-run-reasoning-no-ratio",
+                &[("tokens", &tokens)],
+            )
+        };
+        segments.push(text);
+    }
+    segments
+}
+
+fn layout_run_metric_segments(
+    duration_text: &str,
+    extras: Vec<Cow<'static, str>>,
+    budget: usize,
+    ctx: CardRenderCtx<'_>,
+) -> (Vec<Span<'static>>, usize) {
+    let duration_w = duration_text.width();
+    if duration_w > budget {
+        let clipped = truncate_with_ellipsis(duration_text, budget);
+        let width = clipped.width();
+        return (vec![Span::styled(clipped, ctx.palette.text_muted())], width);
+    }
+    let sep = " · ";
+    let sep_w = sep.width();
+    let mut spans = vec![Span::styled(
+        duration_text.to_owned(),
+        ctx.palette.text_muted(),
+    )];
+    let mut width = duration_w;
+    for segment in extras {
+        let next_w = width + sep_w + segment.width();
+        if next_w > budget {
+            break;
+        }
+        spans.push(Span::styled(sep, Style::new().fg(ctx.palette.fg_subtle)));
+        spans.push(Span::styled(segment.into_owned(), ctx.palette.text_muted()));
+        width = next_w;
+    }
+    (spans, width)
 }
 
 fn format_run_duration(ms: u64) -> String {

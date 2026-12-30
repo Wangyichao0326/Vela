@@ -281,6 +281,10 @@ timeline-truncated = (Output truncated at the length limit)
 
 timeline-run-duration = { $duration }
 timeline-run-tps = { $tps } tok/s
+timeline-run-cache = cache { $rate }%
+timeline-run-cache-write = cache write { $tokens }
+timeline-run-reasoning = think { $tokens } ({ $rate }%)
+timeline-run-reasoning-no-ratio = think { $tokens }
 
 timeline-thought = thought
 

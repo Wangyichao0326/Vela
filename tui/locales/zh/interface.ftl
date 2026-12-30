@@ -281,6 +281,10 @@ timeline-truncated = (输出因达到长度上限而截断)
 
 timeline-run-duration = 用时 { $duration }
 timeline-run-tps = { $tps } tok/s
+timeline-run-cache = 缓存 { $rate }%
+timeline-run-cache-write = 写缓存 { $tokens }
+timeline-run-reasoning = 思考 { $tokens } ({ $rate }%)
+timeline-run-reasoning-no-ratio = 思考 { $tokens }
 
 timeline-thought = 思考
 
