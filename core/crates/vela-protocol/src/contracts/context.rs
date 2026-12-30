@@ -45,9 +45,6 @@ pub struct PromptKey {
     /// Session orchestration role (defaults to `Standard` for older persisted sessions).
     #[serde(default)]
     pub role: SessionRole,
-    /// Whether a `Worker` sub-session runs with write access (`mode = "write"`).
-    #[serde(default)]
-    pub allow_write: bool,
     /// Whether native functions are supported.
     pub tool_calling: bool,
     /// Whether the selected provider can search.

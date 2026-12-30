@@ -285,7 +285,7 @@ fn standard_and_manager_modes_expose_expected_tools_and_hints() -> TestResult {
 }
 
 #[test]
-fn worker_read_only_and_write_modes_gate_edit_mcp_and_delegation() -> TestResult {
+fn worker_read_only_and_write_modes_share_prefix_and_gate_extensions() -> TestResult {
     let sessions = HashMap::from([("w".to_owned(), meta("w", Some("mgr")))]);
     let (bus, mut runtime) = start_context(sessions)?;
 
@@ -293,7 +293,7 @@ fn worker_read_only_and_write_modes_gate_edit_mcp_and_delegation() -> TestResult
     let read_only_names = tool_names(&ro);
     assert!(read_only_names.contains(&"files"));
     assert!(read_only_names.contains(&"shell"));
-    assert!(!read_only_names.contains(&"edit"));
+    assert!(read_only_names.contains(&"edit"));
     assert!(!read_only_names.contains(&WORKER_TOOL));
     assert!(!read_only_names.contains(&DELEGATE_TASK));
     assert!(
@@ -305,41 +305,36 @@ fn worker_read_only_and_write_modes_gate_edit_mcp_and_delegation() -> TestResult
     assert!(ro.extensions.eligible.iter().any(|name| name == "ext_read"));
 
     let rw = assemble(&bus, "w", ToolFilter::All, SessionRole::Worker, true)?;
-    let write_names = tool_names(&rw);
-    assert!(write_names.contains(&"edit"));
-    assert!(!write_names.contains(&WORKER_TOOL));
-    assert!(!write_names.contains(&DELEGATE_TASK));
+    // Static prompt and native tools must remain byte-for-byte identical across mode transitions
+    // so resuming a read_only survey into write mode preserves the provider prompt cache.
+    assert_eq!(ro.tools, rw.tools);
+    assert_eq!(ro.system_prompt, rw.system_prompt);
     assert!(
         rw.extensions
             .eligible
             .iter()
             .any(|name| name == "mcp__repo__push")
     );
-    assert_worker_prompts(&ro, &rw);
+    assert_worker_prompt(&ro.system_prompt);
 
     let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
     Ok(())
 }
 
-fn assert_worker_prompts(ro: &ModelInput, rw: &ModelInput) {
-    assert!(ro.system_prompt.contains("Worker · Read-Only"));
-    assert!(ro.system_prompt.contains("only for read-only commands"));
-    assert!(!ro.system_prompt.contains("## Editing files"));
-    assert!(rw.system_prompt.contains("Worker · Write"));
-    assert!(rw.system_prompt.contains("## Editing files"));
-    assert!(!rw.system_prompt.contains("Worker · Read-Only"));
-    assert!(!rw.system_prompt.contains("only for read-only commands"));
-    for prompt in [&ro.system_prompt, &rw.system_prompt] {
-        assert!(prompt.starts_with("# Vela Worker"));
-        assert!(!prompt.contains("Main session instructions"));
-        assert!(!prompt.contains("## Hybrid Delegation"));
-        assert!(prompt.contains("/tmp/ws"));
-        assert!(prompt.contains("## Shell"));
-    }
+fn assert_worker_prompt(prompt: &str) {
+    assert!(prompt.starts_with("# Vela Worker"));
+    assert!(prompt.contains("## Worker Modes"));
+    assert!(prompt.contains("[mode=read_only]"));
+    assert!(prompt.contains("[mode=write]"));
+    assert!(prompt.contains("## Editing files"));
+    assert!(prompt.contains("## Shell"));
+    assert!(!prompt.contains("Main session instructions"));
+    assert!(!prompt.contains("## Hybrid Delegation"));
+    assert!(prompt.contains("/tmp/ws"));
 }
 
 #[test]
-fn legacy_prompt_key_without_role_or_allow_write_deserializes_cleanly() -> TestResult {
+fn legacy_prompt_key_without_role_deserializes_cleanly() -> TestResult {
     let legacy = json!({
         "version": 2,
         "platform": "linux",
@@ -354,6 +349,5 @@ fn legacy_prompt_key_without_role_or_allow_write_deserializes_cleanly() -> TestR
     });
     let key: PromptKey = serde_json::from_value(legacy)?;
     assert_eq!(key.role, SessionRole::Standard);
-    assert!(!key.allow_write);
     Ok(())
 }

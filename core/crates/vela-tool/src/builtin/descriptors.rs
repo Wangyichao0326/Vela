@@ -96,7 +96,7 @@ fn edit_schema() -> ToolSchema {
     ToolSchema {
         name: "edit".into(),
         description: concat!(
-            "Edit relative UTF-8 workspace files. Omit workspace for the default root; set op.workspace to a named root label added through the files workspace operation. Use content alone to create with missing parents; that form needs a new path and never overwrites. Existing files ALWAYS require version, the [version=...] tag returned by files read, search matches, or a committed edit in this run. ",
+            "Edit relative UTF-8 workspace files. Omit workspace for the default root; set op.workspace to a named root label added through the files workspace operation. Use content alone to create with missing parents; that form needs a new path and never overwrites. Existing files ALWAYS require version, the [version=...] tag returned by files read, search matches, or a committed edit. Valid tags can be reused across turns of the same session. On stale_version, re-read the affected file and revise the edit. ",
             "Each op chooses exactly one of: content (full overwrite), edits (ordered list of patches or line ranges), old_text + new_text (exact substring replacement; partial-line matches leave surrounding text in place, so include full lines when replacing whole lines; optional occurrence or exact line/column anchor), or start_line/end_line + new_text (line range replacement). ",
             "Repeat paths only for non-overlapping anchors with the same version. Indices start at 1. Empty new_text removes the matched text. Empty content leaves a zero-byte file and does not delete it. Max 64 KiB JSON. ",
             "All ops are checked before writing. Files commit separately in first-use order. ",
@@ -314,9 +314,11 @@ fn worker_schema() -> ToolSchema {
             "Default delegation tool in hybrid mode (Manager -> Worker). ",
             "Assign a self-contained task to a Worker sub-session: use mode=\"write\" directly when scope is clear ",
             "so the same worker reads, edits, and verifies without redundant re-reads; ",
-            "use mode=\"read_only\" (default) for parallel independent surveys, which return [agent_id=...]. ",
-            "Pass resume=\"<agent_id>\" (optionally upgrading to mode=\"write\") to continue that worker's exact context ",
-            "for follow-up edits, fixes, or verification. Nested delegation is disabled."
+            "use mode=\"read_only\" (default) for parallel independent surveys. ",
+            "A successful result contains the exact agent_id in [agent_id=...] for later reuse. ",
+            "Omit resume to create a new worker; to continue one, pass only the exact agent_id from a prior worker result in this conversation (never invent, guess, or pass placeholders or null). ",
+            "Unknown or foreign agent_ids fail and no worker is started. ",
+            "mode defaults to read_only on every call including resume, so set mode=\"write\" on every call that needs changes. Nested delegation is disabled."
         )
         .to_owned(),
         parameters_schema: worker_parameters(),
@@ -334,17 +336,17 @@ fn worker_parameters() -> JsonSchema {
             "mode": {
                 "type": "string",
                 "enum": ["read_only", "write"],
-                "description": "Permission mode for this run (default: read_only). read_only calls without resume run in parallel with editing and mcp__ disabled. write calls and resumed calls run serially with files, edit, shell, and mcp__ enabled (for write)."
+                "description": "Optional (omit for read_only). Defaults to read_only on every call, including resume. Only write permits edits and mcp__ tools within policy. Fresh read_only calls run in parallel. Writes and all resumes run serially."
             },
             "resume": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Optional agent_id returned by a previous worker call in this session. Continues that sub-session with its full history and [version=...] tags intact."
+                "description": "Omit to create a new worker. To continue, pass ONLY the exact non-whitespace-padded agent_id returned in [agent_id=...] of a prior worker result in this conversation (never invent/guess, no placeholders, no null). Unknown or foreign IDs fail and start no worker. Permissions come from this call's mode."
             },
             "thinking_effort": {
                 "type": "string",
                 "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-                "description": "Optional reasoning effort for this call (use off/low for quick scans or routine edits, medium/high for harder reasoning, or omit for auto/default). Clamped if the worker model supports a narrower set."
+                "description": "Optional reasoning effort on both create and resume (omit for provider default). Explicit values: off, minimal, low, medium, high, xhigh, max. Clamped if the worker model supports a narrower set."
             }
         },
         "required": ["task"],
@@ -479,6 +481,8 @@ mod tests {
             "resume": "child-1",
             "thinking_effort": "high"
         });
+        let resume_no_effort = serde_json::json!({"task": "review", "resume": "child-1"});
+        let create_explicit_effort = serde_json::json!({"task": "scan", "thinking_effort": "off"});
         let standard =
             jsonschema::validator_for(delegate_task_schema().parameters_schema.as_value())?;
         assert!(standard.is_valid(&task_only));
@@ -486,8 +490,19 @@ mod tests {
         let worker = jsonschema::validator_for(worker_schema().parameters_schema.as_value())?;
         assert!(worker.is_valid(&task_only));
         assert!(worker.is_valid(&with_effort));
+        assert!(worker.is_valid(&create_explicit_effort));
         assert!(worker.is_valid(&with_resume));
-        assert!(!worker.is_valid(&serde_json::json!({"task": "x", "mode": "invalid"})));
+        assert!(worker.is_valid(&resume_no_effort));
+        for invalid in [
+            serde_json::json!({"task": "x", "mode": "invalid"}),
+            serde_json::json!({"task": "x", "resume": ""}),
+            serde_json::json!({"task": "x", "resume": null}),
+            serde_json::json!({"task": "x", "mode": null}),
+            serde_json::json!({"task": "x", "thinking_effort": null}),
+            serde_json::json!({"task": "x", "action": "create"}),
+        ] {
+            assert!(!worker.is_valid(&invalid), "expected invalid: {invalid}");
+        }
         Ok(())
     }
 }

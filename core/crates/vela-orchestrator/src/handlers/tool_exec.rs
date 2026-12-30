@@ -174,9 +174,13 @@ fn check_route(
             "MCP tools are unavailable in read-only sub-sessions",
         ));
     }
+    if read_only_child && name == "edit" {
+        return Err(ModelFacingError::policy_denied(
+            "edit is unavailable in read_only mode; ask Manager to resume with mode=\"write\"",
+        ));
+    }
     if matches!(route, ToolRoute::Filesystem)
-        && ((read_only_child && name == "edit")
-            || !vela_protocol::contracts::filesystem::filesystem_enabled(filter)
+        && (!vela_protocol::contracts::filesystem::filesystem_enabled(filter)
             || (name == "edit" && !vela_protocol::contracts::filesystem::edit_enabled(filter)))
     {
         return Err(ModelFacingError::tool_not_found(format!(
@@ -237,10 +241,23 @@ fn try_pop_worker(
             item.slot_idx,
             vela_protocol::ToolRiskLevel::Mutating,
         );
+        let resume_id = match &original.arguments {
+            vela_protocol::ToolArguments::Valid(val) => val
+                .get("resume")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .and_then(|raw| vela_protocol::SessionId::new(raw).ok()),
+            vela_protocol::ToolArguments::Malformed { .. } => None,
+        };
+        let message = crate::run::settlement::prefix_worker_agent_id(
+            original,
+            resume_id.as_ref(),
+            "global max_active_runs limit reached",
+        );
         let result = ToolResult::from_error(
             original.id.clone(),
             original.name.clone(),
-            ModelFacingError::sub_agent_failed("global max_active_runs limit reached", true),
+            ModelFacingError::sub_agent_failed(message, true),
         );
         exec.record_result(item.slot_idx, result, exec.slot_limit);
         subagent::publish_finished(bus, trace, exec, item.slot_idx);

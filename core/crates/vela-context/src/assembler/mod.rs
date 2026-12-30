@@ -80,7 +80,7 @@ pub(crate) fn evaluate_and_assemble(
         .compaction
         .as_ref()
         .map_or(0, |c| c.compacted_until_seq);
-    let notes = protected::annotations(&state, input.request.working_state.as_ref(), cutoff);
+    let notes = protected::annotations(&state, &input.request, cutoff);
     let sanitized = sanitize_history(
         input.session.compaction.as_ref(),
         input.session.masked_until_seq,
@@ -566,7 +566,6 @@ mod tests {
                 all_tools: &metadata.tools,
                 allowlist: &filter,
                 role: vela_protocol::SessionRole::Standard,
-                allow_write: false,
                 capabilities: &metadata.models[0].capabilities,
             });
             let has = |name| selected.schemas.iter().any(|s| s.name == name);
@@ -590,7 +589,6 @@ mod tests {
                 } else {
                     vela_protocol::SessionRole::Standard
                 },
-                allow_write: false,
                 capabilities: &caps,
             })
         };
@@ -679,7 +677,9 @@ mod tests {
                 supported,
                 supported,
             ),
-            (editing.clone(), Some("root"), supported, false),
+            // Worker keeps `edit` in the static tool list when allowed by `tool_allowlist`
+            // so resuming preserves the prompt cache; Orchestrator blocks it at runtime.
+            (editing.clone(), Some("root"), supported, supported),
             (explicit, None, supported, false),
             (editing, None, supported, supported),
         ] {
@@ -743,7 +743,7 @@ mod tests {
             }],
         );
         let (outcome, _) = evaluate_and_assemble(&AssemblyJobInput {
-            request: make_request(ToolFilter::All, false),
+            request: make_request(ToolFilter::Deny(vec!["edit".into()]), false),
             session,
             metadata: base_metadata(2),
             context_config: ContextConfig::default(),
@@ -790,7 +790,6 @@ mod tests {
                 all_tools: &metadata.tools,
                 allowlist: &ToolFilter::All,
                 role: vela_protocol::SessionRole::Standard,
-                allow_write: false,
                 capabilities: &metadata.models[0].capabilities,
             })
             .schemas
@@ -811,6 +810,50 @@ mod tests {
                 json!({"tools":[{"name":name,"description":format!("tool {name}"),"parameters_schema":{}}],"next_offset":null}).to_string(), None)],
             usage:TokenUsage::default(),status:StepStatus::Complete,
         })}
+    }
+
+    #[test]
+    fn compacted_worker_restores_live_mode_and_goal_without_changing_prefix() {
+        let mut session = make_session(Some("root"), vec![discovery(1, "ext_00")]);
+        session.apply_compaction_anchor(1, "Earlier survey was [mode=read_only]".into());
+        let mut job = AssemblyJobInput {
+            request: make_request(ToolFilter::All, false),
+            session,
+            metadata: base_metadata(1),
+            context_config: ContextConfig::default(),
+            module_config: ContextModuleConfig::default(),
+            calibration: None,
+            stats: AssembleStats::default(),
+            allow_mask: false,
+            allow_compact: false,
+            compaction_child_token: CancellationToken::new(),
+        };
+        job.request.role = vela_protocol::SessionRole::Worker;
+        for (allow_write, goal, expected) in [
+            (true, "Apply fix", "[mode=write]\nApply fix"),
+            (false, "Review", "[mode=read_only]\nReview"),
+            (true, "", "[mode=write]"),
+        ] {
+            job.request.allow_write = allow_write;
+            job.request.working_state = Some(vela_protocol::contracts::context::WorkingState {
+                goal_seq: 1,
+                goal: goal.into(),
+                ..Default::default()
+            });
+            let (outcome, changed) = evaluate_and_assemble(&job);
+            let AssemblyOutcome::Ready { model_input, .. } = outcome else {
+                unreachable!()
+            };
+            assert_eq!(
+                model_input.messages[1].plain_text().trim_end(),
+                format!("[Current task]\n{expected}")
+            );
+            if job.session.prompt.is_some() {
+                assert!(changed.is_none(), "mode must not invalidate the prefix");
+            } else {
+                job.session.prompt = changed;
+            }
+        }
     }
 
     #[test]

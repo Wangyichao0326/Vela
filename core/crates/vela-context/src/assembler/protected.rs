@@ -3,7 +3,8 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 use vela_protocol::contracts::context::{
-    ExtensionRoutes, PromptKey, SessionPrompt, StaticPrompt, ToolUpdate, WorkingState,
+    ContextAssemble, ExtensionRoutes, PromptKey, SessionPrompt, StaticPrompt, ToolUpdate,
+    WorkingState,
 };
 use vela_protocol::contracts::session::HistoryItem;
 use vela_protocol::contracts::tool::{
@@ -21,7 +22,6 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
     let profile = &input.request.profile;
     let child = input.session.is_sub_session();
     let role = effective_role(child, input.request.role);
-    let allow_write = role == SessionRole::Worker && input.request.allow_write;
     let workspace_root = input
         .session
         .meta
@@ -30,7 +30,7 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         .into_owned();
     let key = PromptKey {
         // Bump when static tool guidance changes so persisted sessions receive the new prompt.
-        version: 6,
+        version: 8,
         platform: std::env::consts::OS.into(),
         profile: profile.profile_id.clone(),
         model: profile.model_id.clone(),
@@ -44,7 +44,6 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         filter: profile.tool_allowlist.clone(),
         child,
         role,
-        allow_write,
         tool_calling: caps.tool_calling,
         hosted_search: caps.hosted_web_search,
         search_binding: input
@@ -69,17 +68,10 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         all_tools: &input.metadata.tools,
         allowlist: &profile.tool_allowlist,
         role,
-        allow_write,
         capabilities: caps,
     });
     Arc::new(StaticPrompt {
-        system_prompt: build_system_prompt(
-            &key.instructions,
-            role,
-            allow_write,
-            &tools,
-            &workspace_root,
-        ),
+        system_prompt: build_system_prompt(&key.instructions, role, &tools, &workspace_root),
         tools: tools.schemas,
         hosted: tools.allow_hosted_web_search,
         key,
@@ -161,18 +153,13 @@ pub(super) fn prepare(
 ) -> (Arc<SessionPrompt>, ExtensionRoutes) {
     let prefix = prefix(input, caps);
     let enabled = prefix.tools.iter().any(|s| s.name == INVOKE_TOOL);
+    let allow_write = prefix.key.role == SessionRole::Worker && input.request.allow_write;
     let eligible: BTreeMap<_, _> = input
         .metadata
         .tools
         .iter()
         .filter(|t| {
-            enabled
-                && eligible_extension(
-                    t,
-                    &prefix.key.filter,
-                    prefix.key.role,
-                    prefix.key.allow_write,
-                )
+            enabled && eligible_extension(t, &prefix.key.filter, prefix.key.role, allow_write)
         })
         .map(|t| (t.schema.name.as_str(), t))
         .collect();
@@ -290,18 +277,27 @@ pub(super) fn minimum_tokens(
 /// generated exclusively from real assistant calls and their paired results.
 pub(super) fn annotations(
     state: &SessionPrompt,
-    ws: Option<&WorkingState>,
+    request: &ContextAssemble,
     cutoff: u64,
 ) -> BTreeMap<u64, Vec<ConversationMessage>> {
     let mut out: BTreeMap<u64, Vec<ConversationMessage>> = BTreeMap::new();
-    if let Some(ws) = ws {
-        if cutoff > 0 && ws.goal_seq <= cutoff && !ws.goal.trim().is_empty() {
-            out.entry(cutoff)
-                .or_default()
-                .push(ConversationMessage::user_text(format!(
-                    "[Current task]\n{}",
-                    ws.goal
-                )));
+    if let Some(ws) = &request.working_state {
+        if cutoff > 0 && ws.goal_seq <= cutoff {
+            // Compaction may cover the task header. Restore the live mode even if
+            // goal text is disabled, without trusting mode tags in the summary.
+            let mode = match (state.prefix.key.child, request.role, request.allow_write) {
+                (true, SessionRole::Worker, true) => "[mode=write]\n",
+                (true, SessionRole::Worker, false) => "[mode=read_only]\n",
+                _ => "",
+            };
+            if !mode.is_empty() || !ws.goal.trim().is_empty() {
+                out.entry(cutoff)
+                    .or_default()
+                    .push(ConversationMessage::user_text(format!(
+                        "[Current task]\n{mode}{}",
+                        ws.goal
+                    )));
+            }
         }
         for (skill, body) in &ws.skills.active {
             let seq = ws

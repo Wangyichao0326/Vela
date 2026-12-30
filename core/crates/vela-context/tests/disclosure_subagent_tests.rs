@@ -394,7 +394,7 @@ fn sub_session_filters_restricted_tools_and_keeps_small_catalog_dynamic()
             TraceContext::new().with_session_id(sid("sub-1")),
             ContextAssemble {
                 session_id: sid("sub-1"),
-                profile: make_profile(ToolFilter::All),
+                profile: make_profile(ToolFilter::Deny(vec!["edit".into()])),
                 expected_seq: 1,
                 committed_delta: None,
                 working_state: None,
@@ -417,7 +417,8 @@ fn sub_session_filters_restricted_tools_and_keeps_small_catalog_dynamic()
     assert!(names.contains(&"files"));
     assert!(!names.contains(&"eng_0"));
     assert_eq!(out.extensions.eligible.len(), 3);
-    assert!(out.system_prompt.contains("Worker · Read-Only"));
+    assert!(out.system_prompt.contains("## Worker Modes"));
+    assert!(out.system_prompt.contains("[mode=read_only]"));
     assert!(out.system_prompt.contains("Base rules."));
 
     let _ = runtime.shutdown_graceful(Duration::from_secs(2), Duration::from_secs(2));

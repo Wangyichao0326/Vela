@@ -14,15 +14,15 @@ use vela_protocol::contracts::tool::{
 };
 use vela_protocol::{
     BusError, CancelReason, CancellationToken, ConversationMessage, Envelope, MessageId,
-    ModelFacingError, ProfileId, ProfileSnapshot, RunId, RunOutcome, SessionId, SessionRole,
-    StepIndex, SystemError, ThinkingEffort, TokenUsage, ToolArguments, ToolCallId, ToolResult,
-    ToolRiskLevel, TraceContext,
+    ModelErrorCode, ModelFacingError, ProfileId, ProfileSnapshot, RunId, RunOutcome, SessionId,
+    SessionRole, StepIndex, SystemError, ThinkingEffort, TokenUsage, ToolArguments, ToolCallId,
+    ToolResult, ToolRiskLevel, TraceContext,
 };
 
 use crate::handlers::{settlement, step, tool_exec};
 use crate::run::RunState;
 use crate::run::phase::{ChildTaskState, ExecutingToolsState, PendingSubAgent, StepPhase};
-use crate::run::settlement::build_child_completion_result;
+use crate::run::settlement::{build_child_completion_result, prefix_worker_agent_id};
 use crate::run::state::TerminalIntent;
 use crate::run::subagent::{
     DelegationCall, synthesize_restricted_subagent_profile, synthesize_worker_profile,
@@ -289,7 +289,12 @@ fn dispatch_resume_load(
             ctx,
             parent_run_id,
             info.pending.slot_idx,
-            format!("worker session {resume_sid} cannot be resumed ({reason})"),
+            ModelFacingError::sub_agent_failed(
+                format!(
+                    "[agent_id={resume_sid}]\nworker session {resume_sid} is busy ({reason}); no worker was started, retry shortly or omit `resume` to create a new worker"
+                ),
+                true,
+            ),
         );
         return;
     }
@@ -350,7 +355,10 @@ fn send_spawn_command<C>(
             ctx,
             parent_run_id,
             child_task_id,
-            format!("bus error spawning worker: {bus_err}"),
+            ModelFacingError::sub_agent_failed(
+                format!("bus error spawning worker: {bus_err}"),
+                false,
+            ),
         ),
     }
 }
@@ -370,7 +378,12 @@ fn handle_session_create_reply(
     let meta = match flatten_reply(payload) {
         Ok(m) => m,
         Err(err) => {
-            fail_spawning_child(ctx, &parent_run_id, child_task_id, err.to_string());
+            fail_spawning_child(
+                ctx,
+                &parent_run_id,
+                child_task_id,
+                ModelFacingError::sub_agent_failed(err.to_string(), false),
+            );
             return;
         }
     };
@@ -386,7 +399,15 @@ pub(super) fn handle_child_session_load_reply(
     let loaded = match flatten_reply(payload) {
         Ok(res) => res,
         Err(err) => {
-            fail_spawning_child(ctx, parent_run_id, child_task_id, err.to_string());
+            let error = match &err {
+                SystemError::SessionNotFound(missing_id) => {
+                    ModelFacingError::invalid_tool_args(format!(
+                        "resume agent_id `{missing_id}` was not found in this conversation; no worker was started, pass the exact agent_id returned by a prior worker in this conversation or omit `resume` to create a new worker"
+                    ))
+                }
+                _ => ModelFacingError::sub_agent_failed(err.to_string(), false),
+            };
+            fail_spawning_child(ctx, parent_run_id, child_task_id, error);
             return;
         }
     };
@@ -399,10 +420,10 @@ pub(super) fn handle_child_session_load_reply(
             ctx,
             parent_run_id,
             child_task_id,
-            format!(
-                "agent_id `{}` does not belong to this session",
+            ModelFacingError::invalid_tool_args(format!(
+                "agent_id `{}` does not belong to this session; no worker was started, pass the exact agent_id returned by a prior worker in this conversation or omit `resume` to create a new worker",
                 loaded.meta.session_id
-            ),
+            )),
         );
         return;
     }
@@ -445,7 +466,7 @@ fn record_child_session_and_check_profile(
             ctx,
             parent_run_id,
             child_task_id,
-            "parent run cancelled during worker setup".to_owned(),
+            ModelFacingError::sub_agent_failed("parent run cancelled during worker setup", false),
         );
         return None;
     }
@@ -500,7 +521,12 @@ pub(crate) fn handle_subagent_profile_reply(
         Ok(base_profile) => {
             launch_child_run(ctx, parent_run_id, child_task_id, Some(&base_profile));
         }
-        Err(err) => fail_spawning_child(ctx, parent_run_id, child_task_id, err.to_string()),
+        Err(err) => fail_spawning_child(
+            ctx,
+            parent_run_id,
+            child_task_id,
+            ModelFacingError::sub_agent_failed(err.to_string(), false),
+        ),
     }
 }
 
@@ -583,12 +609,7 @@ fn resolve_child_profile(
             .as_ref()
             .ok_or_else(|| "hybrid worker model is no longer available".to_owned())?;
         Ok((
-            synthesize_worker_profile(
-                &parent.profile,
-                route,
-                launch.allow_write(),
-                launch.thinking_effort,
-            ),
+            synthesize_worker_profile(&parent.profile, route, launch.thinking_effort),
             parent.policy_mode,
             None,
         ))
@@ -622,8 +643,19 @@ fn build_child_run_state(
     goal_max_chars: usize,
     salt: [u8; 16],
 ) -> (RunState, ConversationMessage) {
-    let input = ConversationMessage::user_text(spec.task);
-    let working_state = init_working_state(&input, goal_max_chars);
+    let goal_input = ConversationMessage::user_text(spec.task.clone());
+    let working_state = init_working_state(&goal_input, goal_max_chars);
+    let text = if spec.role == SessionRole::Worker {
+        let mode_header = if spec.allow_write {
+            "[mode=write] Write access is enabled for this turn."
+        } else {
+            "[mode=read_only] Read-only turn: do not call `edit`, modify files, or run mutating commands."
+        };
+        format!("{mode_header}\n{}", spec.task)
+    } else {
+        spec.task
+    };
+    let input = ConversationMessage::user_text(text);
     let run = RunState {
         run_id: child_run_id,
         session_id: spec.child_session_id,
@@ -670,7 +702,7 @@ fn take_spawning_child(
             ctx,
             parent_run_id,
             child_task_id,
-            "parent run cancelled before worker launch".to_owned(),
+            ModelFacingError::sub_agent_failed("parent run cancelled before worker launch", false),
         );
         return None;
     }
@@ -715,7 +747,12 @@ fn build_and_register_child_run(
         match resolve_child_profile(parent, has_subagent_profile, base_child_profile, &launch) {
             Ok(resolved) => resolved,
             Err(err) => {
-                fail_spawning_child(ctx, parent_run_id, child_task_id, err);
+                fail_spawning_child(
+                    ctx,
+                    parent_run_id,
+                    child_task_id,
+                    ModelFacingError::sub_agent_failed(err, false),
+                );
                 return None;
             }
         };
@@ -826,24 +863,28 @@ pub(crate) fn cancel_executing_children(
     let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
         return;
     };
-    let mut unstarted: Vec<_> = exec
+    let mut unstarted: Vec<(usize, Option<SessionId>)> = exec
         .pending_children
         .drain(..)
-        .map(|item| item.slot_idx)
+        .map(|item| (item.slot_idx, None))
         .collect();
     let mut released_locks = Vec::new();
     let active = exec.active_children.len();
     exec.active_children.retain(|task_id, task| match task {
         ChildTaskState::Spawning {
-            slot_idx, resume, ..
+            slot_idx,
+            resume,
+            child_session_id,
+            ..
         } => {
             if exec.in_flight_normal == Some(*slot_idx) {
                 exec.in_flight_normal = None;
             }
+            let known_id = child_session_id.clone().or_else(|| resume.clone());
             if let Some(sid) = resume {
                 released_locks.push((sid.clone(), *task_id));
             }
-            unstarted.push(*slot_idx);
+            unstarted.push((*slot_idx, known_id));
             false
         }
         ChildTaskState::Running { .. } => true,
@@ -858,7 +899,7 @@ pub(crate) fn cancel_executing_children(
             !matches!(route, ReplyTargetRoute::SubAgentSpawn { parent_run_id: id, .. } if id == parent_run_id)
         });
     }
-    for slot_idx in unstarted {
+    for (slot_idx, known_id) in unstarted {
         let call = &exec.assistant_msg.tool_calls[slot_idx];
         let result = build_child_completion_result(
             call,
@@ -867,7 +908,7 @@ pub(crate) fn cancel_executing_children(
                 total_steps: 0,
             },
             None,
-            None,
+            known_id.as_ref(),
         );
         exec.record_result(slot_idx, result, exec.slot_limit);
         publish_finished(&ctx.bus, &trace, exec, slot_idx);
@@ -887,7 +928,7 @@ fn fail_slot_immediately(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
     slot_idx: usize,
-    message: String,
+    error: ModelFacingError,
 ) {
     {
         let Some(parent) = ctx.state.runs.get_mut(parent_run_id) else {
@@ -904,11 +945,7 @@ fn fail_slot_immediately(
             exec.slot_limit
         };
         let call = &exec.assistant_msg.tool_calls[slot_idx];
-        let result = ToolResult::from_error(
-            call.id.clone(),
-            call.name.clone(),
-            ModelFacingError::sub_agent_failed(message, false),
-        );
+        let result = ToolResult::from_error(call.id.clone(), call.name.clone(), error);
         exec.record_result(slot_idx, result, limit);
         publish_finished(&ctx.bus, &trace, exec, slot_idx);
     }
@@ -921,7 +958,7 @@ fn fail_spawning_child(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
     child_task_id: u64,
-    message: String,
+    error: ModelFacingError,
 ) {
     {
         let Some(parent) = ctx.state.runs.get_mut(parent_run_id) else {
@@ -934,9 +971,13 @@ fn fail_spawning_child(
             return;
         };
         if let Some(ChildTaskState::Spawning {
-            slot_idx, resume, ..
+            slot_idx,
+            resume,
+            child_session_id,
+            ..
         }) = exec.active_children.remove(&child_task_id)
         {
+            let known_id = child_session_id.or_else(|| resume.clone());
             if let Some(sid) = resume {
                 ctx.state
                     .locks
@@ -950,11 +991,11 @@ fn fail_spawning_child(
                 exec.slot_limit
             };
             let call = &exec.assistant_msg.tool_calls[slot_idx];
-            let result = ToolResult::from_error(
-                call.id.clone(),
-                call.name.clone(),
-                ModelFacingError::sub_agent_failed(message, false),
-            );
+            let mut error = error;
+            if error.code != ModelErrorCode::InvalidToolArgs {
+                error.message = prefix_worker_agent_id(call, known_id.as_ref(), &error.message);
+            }
+            let result = ToolResult::from_error(call.id.clone(), call.name.clone(), error);
             exec.record_result(slot_idx, result, limit);
             publish_finished(&ctx.bus, &trace, exec, slot_idx);
         }

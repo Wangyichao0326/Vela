@@ -122,6 +122,7 @@ struct HybridMock {
     model_seen: Mutex<Vec<(String, String, Option<ThinkingEffort>)>>,
     order_log: Mutex<Vec<String>>,
     committed: Mutex<HashMap<String, Vec<StepRecord>>>,
+    user_messages: Mutex<Vec<(String, String)>>,
     created_count: Mutex<u64>,
     next_seq: Mutex<u64>,
     hybrid_live: Mutex<HybridSnapshot>,
@@ -139,6 +140,7 @@ impl HybridMock {
             model_seen: Mutex::new(Vec::new()),
             order_log: Mutex::new(Vec::new()),
             committed: Mutex::new(HashMap::new()),
+            user_messages: Mutex::new(Vec::new()),
             created_count: Mutex::new(0),
             next_seq: Mutex::new(0),
             hybrid_live: Mutex::new(HybridSnapshot::default()),
@@ -238,16 +240,41 @@ fn reg_session_mocks(
             .insert(id, meta.clone());
         r.reply(Ok(meta));
     });
+    reg_session_append(bus, mod_id, mb, table, env);
+    reg_session_commit(bus, mod_id, mb, table, env);
+}
+
+fn reg_session_append(
+    bus: &BusHandle,
+    mod_id: &ModuleId,
+    mb: &MailboxSender,
+    table: &mut MockTable,
+    env: &Arc<HybridMock>,
+) {
     let e = Arc::clone(env);
     let op = bus
         .register_command::<SessionAppendUserMessage>(mod_id, mb.clone(), DeliveryLane::Normal)
         .unwrap_or_else(|e| unreachable!("{e}"));
-    table.on_command::<SessionAppendUserMessage>(op, move |_ctx, _req, r| {
+    table.on_command::<SessionAppendUserMessage>(op, move |_ctx, req, r| {
+        let text = req
+            .payload
+            .message
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        e.user_messages
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .push((req.payload.session_id.as_str().to_owned(), text));
         let mut s = e.next_seq.lock().unwrap_or_else(|e| unreachable!("{e}"));
         *s += 1;
         r.reply(Ok(*s));
     });
-    reg_session_commit(bus, mod_id, mb, table, env);
 }
 
 fn reg_session_commit(
@@ -324,7 +351,7 @@ fn reg_support_mocks(
             model_id: req.payload.profile.model_id,
             system_prompt: String::new(),
             messages: Vec::new(),
-            tools: vec![tool("mcp__repo__push"), tool("mock_after")],
+            tools: vec![tool("edit"), tool("mcp__repo__push"), tool("mock_after")],
             allow_hosted_web_search: false,
             cache_hints: CacheHints::default(),
             options: req.payload.profile.model_options,
@@ -558,10 +585,19 @@ fn worker_read_only_returns_agent_id_and_resumes_into_write_mode() -> TestResult
                     call(
                         "s2",
                         WORKER_TOOL,
-                        json!({"task": "edit now", "mode": "write", "resume": "child-1", "thinking_effort": "medium"}),
+                        json!({"task": "edit now", "mode": "write", "resume": "child-1", "thinking_effort": "high"}),
                     ),
                     call("s3", "mock_after", json!({})),
                 ],
+                FinishReason::ToolCalls,
+            ),
+            reply(
+                "",
+                vec![call(
+                    "s4",
+                    WORKER_TOOL,
+                    json!({"task": "review", "resume": "child-1"}),
+                )],
                 FinishReason::ToolCalls,
             ),
             reply("done", Vec::new(), FinishReason::Stop),
@@ -570,10 +606,13 @@ fn worker_read_only_returns_agent_id_and_resumes_into_write_mode() -> TestResult
     env.queue(
         "child-1",
         vec![
-            // Run 1 (read_only): MCP push must be denied.
+            // Run 1 (read_only): MCP push and edit must both be denied at runtime.
             reply(
                 "",
-                vec![call("ro-mcp", "mcp__repo__push", json!({}))],
+                vec![
+                    call("ro-mcp", "mcp__repo__push", json!({})),
+                    call("ro-edit", "edit", json!({"ops": []})),
+                ],
                 FinishReason::ToolCalls,
             ),
             reply("survey findings", Vec::new(), FinishReason::Stop),
@@ -584,6 +623,13 @@ fn worker_read_only_returns_agent_id_and_resumes_into_write_mode() -> TestResult
                 FinishReason::ToolCalls,
             ),
             reply("applied fix", Vec::new(), FinishReason::Stop),
+            // Resuming without mode must drop write access even in the same session.
+            reply(
+                "",
+                vec![call("review-edit", "edit", json!({"ops": []}))],
+                FinishReason::ToolCalls,
+            ),
+            reply("reviewed", Vec::new(), FinishReason::Stop),
         ],
     );
     let hybrid = HybridSnapshot {
@@ -595,12 +641,12 @@ fn worker_read_only_returns_agent_id_and_resumes_into_write_mode() -> TestResult
     start_run(&bus, "root")?;
     wait_finished(&rx, "root")?;
 
-    assert_resumed_worker_outcomes(&env)?;
+    assert_resumed_worker_outcomes(&env);
     let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
     Ok(())
 }
 
-fn assert_resumed_worker_outcomes(env: &HybridMock) -> TestResult {
+fn assert_resumed_worker_outcomes(env: &HybridMock) {
     assert_eq!(
         *env.created_count
             .lock()
@@ -620,55 +666,139 @@ fn assert_resumed_worker_outcomes(env: &HybridMock) -> TestResult {
         .model_seen
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(
-        models
-            .iter()
-            .filter(|(s, m, e)| s == "child-1"
-                && m == "flash:beta"
-                && *e == Some(ThinkingEffort::Low))
-            .count()
-            >= 2
+    let child_efforts: Vec<Option<ThinkingEffort>> = models
+        .iter()
+        .filter(|(s, _, _)| s == "child-1")
+        .map(|(_, _, e)| *e)
+        .collect();
+    assert_eq!(
+        child_efforts,
+        vec![
+            Some(ThinkingEffort::Low),
+            Some(ThinkingEffort::Low),
+            Some(ThinkingEffort::High),
+            Some(ThinkingEffort::High),
+            None,
+            None
+        ],
+        "create effort applies, explicit High applies on resume, omitted effort on resume stays default None"
     );
 
-    let root_steps = env
-        .committed
+    let msgs = env
+        .user_messages
         .lock()
-        .unwrap_or_else(|e| unreachable!("{e}"))
-        .get("root")
-        .cloned()
-        .ok_or("missing root steps")?;
-    assert!(root_steps.iter().any(|step| step.tool_results.iter().any(|r| {
-        r.tool_call_id == tcid("s1")
-            && matches!(&r.outcome, ToolOutcome::Success { content, .. } if content.contains("[agent_id=child-1]"))
-    })));
-    let child_steps = env
-        .committed
-        .lock()
-        .unwrap_or_else(|e| unreachable!("{e}"))
-        .get("child-1")
-        .cloned()
-        .ok_or("missing child steps")?;
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let child_msgs: Vec<&str> = msgs
+        .iter()
+        .filter(|(s, _)| s == "child-1")
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(child_msgs.len(), 3, "{child_msgs:?}");
     assert!(
-        child_steps
-            .iter()
-            .any(|step| step.tool_results.iter().any(|r| {
-                r.tool_call_id == tcid("ro-mcp")
-                    && matches!(
-                        r.outcome,
-                        ToolOutcome::Error {
-                            code: ModelErrorCode::PolicyDenied,
-                            ..
-                        }
-                    )
-            }))
+        child_msgs[0].starts_with("[mode=read_only]"),
+        "{child_msgs:?}"
     );
+    assert!(child_msgs[1].starts_with("[mode=write]"), "{child_msgs:?}");
     assert!(
-        child_steps
-            .iter()
-            .any(|step| step.tool_results.iter().any(|r| {
-                r.tool_call_id == tcid("rw-mcp") && matches!(r.outcome, ToolOutcome::Success { .. })
-            }))
+        child_msgs[2].starts_with("[mode=read_only]"),
+        "{child_msgs:?}"
     );
+    drop(msgs);
+
+    assert!(tool_outcome_matches(env, "root", "s1", |o| {
+        matches!(o, ToolOutcome::Success { content, .. } if content.contains("[agent_id=child-1]"))
+    }));
+    let is_policy_denied = |o: &ToolOutcome| {
+        matches!(
+            o,
+            ToolOutcome::Error {
+                code: ModelErrorCode::PolicyDenied,
+                ..
+            }
+        )
+    };
+    for call_id in ["ro-mcp", "ro-edit", "review-edit"] {
+        assert!(tool_outcome_matches(
+            env,
+            "child-1",
+            call_id,
+            is_policy_denied
+        ));
+    }
+    assert!(tool_outcome_matches(env, "child-1", "rw-mcp", |o| {
+        matches!(o, ToolOutcome::Success { .. })
+    }));
+}
+
+#[test]
+fn resume_unknown_agent_id_fails_without_creating_worker_and_recovers() -> TestResult {
+    let env = HybridMock::new();
+    env.seed_sessions(&["r1"]);
+    env.queue(
+        "r1",
+        vec![
+            reply(
+                "",
+                vec![call(
+                    "bad-resume",
+                    WORKER_TOOL,
+                    json!({"task": "continue", "resume": "missing-agent"}),
+                )],
+                FinishReason::ToolCalls,
+            ),
+            reply(
+                "",
+                vec![call("fresh", WORKER_TOOL, json!({"task": "fresh survey"}))],
+                FinishReason::ToolCalls,
+            ),
+            reply("done", Vec::new(), FinishReason::Stop),
+        ],
+    );
+    let initial = HybridSnapshot {
+        revision: 1,
+        manager: None,
+        worker: Some(worker_route("flash:beta")),
+    };
+    let (bus, mut runtime, rx) = start_harness(&env, initial)?;
+    start_run(&bus, "r1")?;
+    wait_finished(&rx, "r1")?;
+
+    assert!(tool_outcome_matches(
+        &env,
+        "r1",
+        "bad-resume",
+        |o| matches!(
+            o,
+            ToolOutcome::Error {
+                code: ModelErrorCode::InvalidToolArgs,
+                message,
+                retryable: true,
+                ..
+            } if message.contains("was not found in this conversation")
+                && message.contains("no worker was started")
+                && message.contains("omit `resume`")
+        )
+    ));
+    assert_eq!(
+        *env.created_count
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}")),
+        1,
+        "only the follow-up omitted-resume worker may be created; unknown resume must not create one"
+    );
+    assert!(tool_outcome_matches(&env, "r1", "fresh", |o| matches!(
+        o,
+        ToolOutcome::Success { content, .. } if content.contains("[agent_id=child-1]")
+    )));
+    assert!(
+        !env.model_seen
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .iter()
+            .any(|(s, _, _)| s == "missing-agent")
+    );
+
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
     Ok(())
 }
 
@@ -703,11 +833,21 @@ fn resume_rejects_foreign_child_and_config_updated_activates_manager() -> TestRe
     assert!(tool_outcome_matches(&env, "r1", "bad", |o| matches!(
         o,
         ToolOutcome::Error {
-            code: ModelErrorCode::SubAgentFailed,
+            code: ModelErrorCode::InvalidToolArgs,
             message,
+            retryable: true,
             ..
         } if message.contains("does not belong to this session")
+            && message.contains("no worker was started")
+            && message.contains("omit `resume`")
     )));
+    assert_eq!(
+        *env.created_count
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}")),
+        0,
+        "foreign resume must not create a new worker session"
+    );
 
     // Verify dynamic ConfigUpdated activates worker for new sessions.
     env.seed_sessions(&["r2"]);
@@ -796,6 +936,14 @@ fn cancel_cascades_into_running_write_worker() -> TestResult {
         }
     }
     assert!(cancelled, "parent run did not settle as cancelled");
+    assert!(tool_outcome_matches(&env, "root", "w1", |o| matches!(
+        o,
+        ToolOutcome::Error {
+            code: ModelErrorCode::ToolCancelled,
+            message,
+            ..
+        } if message.starts_with("[agent_id=child-1]\n")
+    )));
     let _ = env
         .held_worker
         .lock()

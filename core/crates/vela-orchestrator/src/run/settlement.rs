@@ -21,6 +21,26 @@ pub(crate) fn pad_remaining_slots_for_cancel(exec: &mut ExecutingToolsState) {
     }
 }
 
+/// Prepends `[agent_id=<id>]` to a `worker` tool result or error message so Manager can resume it.
+pub(crate) fn prefix_worker_agent_id(
+    call: &ToolCall,
+    agent_id: Option<&vela_protocol::SessionId>,
+    body: impl std::fmt::Display,
+) -> String {
+    let text = body.to_string();
+    if call.name == vela_protocol::contracts::tool::WORKER_TOOL
+        && let Some(id) = agent_id
+    {
+        if text.is_empty() {
+            format!("[agent_id={id}]")
+        } else {
+            format!("[agent_id={id}]\n{text}")
+        }
+    } else {
+        text
+    }
+}
+
 /// Builds a Tier 1 result for a child run finishing and waking its parent.
 pub(crate) fn build_child_completion_result(
     call: &ToolCall,
@@ -30,29 +50,25 @@ pub(crate) fn build_child_completion_result(
 ) -> ToolResult {
     match outcome {
         RunOutcome::Completed { .. } => {
-            let body = final_text.unwrap_or_default();
-            let content = if call.name == vela_protocol::contracts::tool::WORKER_TOOL
-                && let Some(id) = agent_id
-            {
-                if body.is_empty() {
-                    format!("[agent_id={id}]")
-                } else {
-                    format!("[agent_id={id}]\n{body}")
-                }
-            } else {
-                body.to_owned()
-            };
+            let content = prefix_worker_agent_id(call, agent_id, final_text.unwrap_or_default());
             ToolResult::success(call.id.clone(), call.name.clone(), content, None)
         }
         RunOutcome::Failed { error, .. } => ToolResult::from_error(
             call.id.clone(),
             call.name.clone(),
-            ModelFacingError::sub_agent_failed(format!("sub-agent failed: {error}"), false),
+            ModelFacingError::sub_agent_failed(
+                prefix_worker_agent_id(call, agent_id, format!("sub-agent failed: {error}")),
+                false,
+            ),
         ),
         RunOutcome::Cancelled { reason, .. } => ToolResult::from_error(
             call.id.clone(),
             call.name.clone(),
-            ModelFacingError::tool_cancelled(format!("sub-agent cancelled ({reason:?})")),
+            ModelFacingError::tool_cancelled(prefix_worker_agent_id(
+                call,
+                agent_id,
+                format!("sub-agent cancelled ({reason:?})"),
+            )),
         ),
     }
 }
@@ -133,4 +149,97 @@ fn cancelled_slot_result(call: &ToolCall) -> ToolResult {
         ModelFacingError::tool_cancelled("tool execution cancelled before running")
     };
     ToolResult::from_error(call.id.clone(), call.name.clone(), err)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use vela_protocol::{
+        CancelReason, FinishReason, RunOutcome, SessionId, SystemError, TokenUsage, ToolArguments,
+        ToolCall, ToolCallId, ToolOutcome,
+    };
+
+    use super::build_child_completion_result;
+
+    fn call(name: &str) -> ToolCall {
+        ToolCall {
+            id: ToolCallId::new("c1").unwrap_or_else(|e| unreachable!("{e}")),
+            name: name.to_owned(),
+            arguments: ToolArguments::Valid(json!({"task": "work"})),
+        }
+    }
+
+    fn sid(raw: &str) -> SessionId {
+        SessionId::new(raw).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    #[test]
+    fn worker_keeps_agent_id_on_completed_failed_and_cancelled() {
+        let id = sid("child-7");
+        let worker = call("worker");
+
+        let ok = build_child_completion_result(
+            &worker,
+            &RunOutcome::Completed {
+                total_steps: 1,
+                total_usage: TokenUsage::default(),
+                finish_reason: FinishReason::Stop,
+                truncated: false,
+            },
+            Some("done"),
+            Some(&id),
+        );
+        assert!(matches!(
+            ok.outcome,
+            ToolOutcome::Success { ref content, .. } if content == "[agent_id=child-7]\ndone"
+        ));
+
+        let failed = build_child_completion_result(
+            &worker,
+            &RunOutcome::Failed {
+                error: SystemError::ModelProviderError {
+                    provider: Some("mock".to_owned()),
+                    message: "network reset".to_owned(),
+                },
+                total_steps: 2,
+            },
+            None,
+            Some(&id),
+        );
+        assert!(matches!(
+            failed.outcome,
+            ToolOutcome::Error { ref message, .. }
+                if message.starts_with("[agent_id=child-7]\nsub-agent failed:")
+                    && message.contains("network reset")
+        ));
+
+        let cancelled = build_child_completion_result(
+            &worker,
+            &RunOutcome::Cancelled {
+                reason: CancelReason::UserRequested,
+                total_steps: 1,
+            },
+            None,
+            Some(&id),
+        );
+        assert!(matches!(
+            cancelled.outcome,
+            ToolOutcome::Error { ref message, .. }
+                if message == "[agent_id=child-7]\nsub-agent cancelled (UserRequested)"
+        ));
+
+        let legacy = build_child_completion_result(
+            &call("delegate_task"),
+            &RunOutcome::Cancelled {
+                reason: CancelReason::UserRequested,
+                total_steps: 1,
+            },
+            None,
+            Some(&id),
+        );
+        assert!(matches!(
+            legacy.outcome,
+            ToolOutcome::Error { ref message, .. } if !message.contains("agent_id")
+        ));
+    }
 }

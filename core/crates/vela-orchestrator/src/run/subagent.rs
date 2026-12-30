@@ -227,13 +227,17 @@ pub(crate) fn validate_worker_args(
         }
     };
     let resume = match map.get("resume") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(raw)) => Some(SessionId::new(raw.trim()).map_err(|_| {
-            ModelFacingError::invalid_tool_args(format!("invalid `resume` agent_id {raw:?}"))
-        })?),
+        None => None,
+        Some(serde_json::Value::String(raw)) if !raw.is_empty() && raw.trim() == raw => {
+            Some(SessionId::new(raw.as_str()).map_err(|_| {
+                ModelFacingError::invalid_tool_args(format!(
+                    "invalid `resume` agent_id {raw:?}; omit `resume` to create a new worker or pass the exact prior agent_id"
+                ))
+            })?)
+        }
         Some(_) => {
             return Err(ModelFacingError::invalid_tool_args(
-                "worker `resume` must be a string",
+                "invalid `resume`: omit `resume` to create a new worker, or pass the exact non-empty agent_id string (no leading/trailing whitespace) returned by a prior worker in this conversation",
             ));
         }
     };
@@ -337,23 +341,24 @@ pub(crate) fn synthesize_restricted_subagent_profile(
     }
 }
 
-/// Synthesizes a hybrid `Worker` profile routed to `route` with per-invocation permissions and effort.
+/// Synthesizes a hybrid `Worker` profile routed to `route` with per-invocation effort.
+///
+/// Native `tool_allowlist` stays identical across `read_only` and `write` turns so resuming
+/// preserves the static prompt cache; Orchestrator enforces read-only restrictions at runtime.
 pub(crate) fn synthesize_worker_profile(
     parent: &ProfileSnapshot,
     route: &HybridRoleRoute,
-    allow_write: bool,
     requested_effort: Option<ThinkingEffort>,
 ) -> ProfileSnapshot {
     let mut model_options = parent.model_options.clone();
     model_options.thinking_effort = resolve_delegated_effort(route, requested_effort);
-    let extra: &[&str] = if allow_write { &[] } else { &["edit"] };
     ProfileSnapshot {
         profile_id: parent.profile_id.clone(),
         config_revision: parent.config_revision,
         // Context supplies the worker prompt independently of the manager profile.
         system_prompt: String::new(),
         model_id: route.model_id.clone(),
-        tool_allowlist: delegation_denylist(extra)
+        tool_allowlist: delegation_denylist(&[])
             .tighten(&parent.tool_allowlist)
             .with_baseline_tools(),
         policy_mode: parent.policy_mode,
@@ -466,17 +471,18 @@ mod tests {
                 default_effort: None,
             },
         };
-        let ro = synthesize_worker_profile(&parent, &route, false, Some(ThinkingEffort::Medium));
+        let ro = synthesize_worker_profile(&parent, &route, Some(ThinkingEffort::Medium));
         assert_eq!(ro.system_prompt, "");
         assert_eq!(ro.model_id, "flash:p");
         assert_eq!(ro.model_options.thinking_effort, Some(ThinkingEffort::Low));
-        assert!(!ro.tool_allowlist.allows("edit"));
+        assert!(ro.tool_allowlist.allows("edit"));
         assert!(!ro.tool_allowlist.allows("worker"));
         assert!(!ro.tool_allowlist.allows("delegate_task"));
 
-        let rw = synthesize_worker_profile(&parent, &route, true, None);
+        let rw = synthesize_worker_profile(&parent, &route, None);
         assert_eq!(rw.system_prompt, "");
         assert_eq!(rw.model_options.thinking_effort, None);
+        assert_eq!(rw.tool_allowlist, ro.tool_allowlist);
         assert!(rw.tool_allowlist.allows("files"));
         assert!(rw.tool_allowlist.allows("shell"));
         assert!(rw.tool_allowlist.allows("edit"));
@@ -536,5 +542,71 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn worker_args_resume_and_optional_effort_rules() {
+        let parse = |v: serde_json::Value| validate_worker_args(&ToolArguments::Valid(v));
+
+        // Omitted resume -> new read-only worker, omitted effort -> None.
+        let fresh = parse(json!({"task": "scan"}))
+            .unwrap_or_else(|e| unreachable!("omitted optional fields must be valid: {e}"));
+        assert_eq!(fresh.resume, None);
+        assert_eq!(fresh.mode, WorkerMode::ReadOnly);
+        assert_eq!(fresh.thinking_effort, None);
+
+        // Valid resume without effort, and with explicit effort on resume.
+        let resumed = parse(json!({"task": "follow up", "resume": "child-1"}))
+            .unwrap_or_else(|e| unreachable!("exact agent_id resume must be valid: {e}"));
+        assert_eq!(
+            resumed.resume.as_ref().map(SessionId::as_str),
+            Some("child-1")
+        );
+        assert_eq!(resumed.thinking_effort, None);
+        let with_effort = parse(json!({
+            "task": "follow up",
+            "resume": "child-1",
+            "thinking_effort": "high"
+        }))
+        .unwrap_or_else(|e| unreachable!("explicit thinking_effort on resume must be valid: {e}"));
+        assert_eq!(with_effort.thinking_effort, Some(ThinkingEffort::High));
+        let create_effort =
+            parse(json!({"task": "edit", "mode": "write", "thinking_effort": "low"}))
+                .unwrap_or_else(|e| {
+                    unreachable!("explicit thinking_effort on create must be valid: {e}")
+                });
+        assert_eq!(create_effort.thinking_effort, Some(ThinkingEffort::Low));
+
+        // Invalid resume values: null, non-string, empty, whitespace-only, padded.
+        for bad_resume in [
+            json!(null),
+            json!(123),
+            json!(""),
+            json!("   "),
+            json!(" child-1"),
+            json!("child-1 "),
+        ] {
+            let Err(err) = parse(json!({"task": "x", "resume": bad_resume})) else {
+                unreachable!("invalid resume must be rejected");
+            };
+            assert_eq!(err.code, vela_protocol::ModelErrorCode::InvalidToolArgs);
+            assert!(
+                err.retryable,
+                "InvalidToolArgs is recoverable by fixing the call"
+            );
+            assert!(
+                err.message.contains("omit `resume`"),
+                "hint must mention omitting resume: {}",
+                err.message
+            );
+        }
+
+        // Explicit null for mode/thinking_effort behaves like omitted (schema still prefers strings).
+        let null_opts = parse(json!({"task": "x", "mode": null, "thinking_effort": null}))
+            .unwrap_or_else(|e| {
+                unreachable!("null mode/thinking_effort stay default-compatible: {e}")
+            });
+        assert_eq!(null_opts.mode, WorkerMode::ReadOnly);
+        assert_eq!(null_opts.thinking_effort, None);
     }
 }

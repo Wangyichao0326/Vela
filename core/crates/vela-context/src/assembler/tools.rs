@@ -18,7 +18,6 @@ pub(crate) struct ToolSelectionParams<'a> {
     pub(crate) all_tools: &'a [ToolDescriptorSummary],
     pub(crate) allowlist: &'a ToolFilter,
     pub(crate) role: SessionRole,
-    pub(crate) allow_write: bool,
     pub(crate) capabilities: &'a ModelCapabilities,
 }
 
@@ -38,7 +37,7 @@ pub(crate) fn select_tools(params: &ToolSelectionParams<'_>) -> SelectedTools {
     let filter = params.allowlist;
     for tool in params.all_tools {
         let name = tool.schema.name.as_str();
-        if !tool_visible(tool, filter, params.role, params.allow_write) {
+        if !tool_visible(tool, filter, params.role) {
             continue;
         }
         if matches!(name, "activate_skill" | "discover_skills")
@@ -84,12 +83,7 @@ pub(crate) fn select_tools(params: &ToolSelectionParams<'_>) -> SelectedTools {
     selected
 }
 
-fn tool_visible(
-    tool: &ToolDescriptorSummary,
-    filter: &ToolFilter,
-    role: SessionRole,
-    allow_write: bool,
-) -> bool {
+fn tool_visible(tool: &ToolDescriptorSummary, filter: &ToolFilter, role: SessionRole) -> bool {
     let name = tool.schema.name.as_str();
     if is_delegate_tool(name) {
         return match role {
@@ -101,16 +95,9 @@ fn tool_visible(
     if matches!(name, "files" | "shell") {
         return true;
     }
-    if !filter.allows(name) {
-        return false;
-    }
-    match role {
-        SessionRole::Worker if !allow_write => {
-            !tool.main_session_only
-                && (name == INVOKE_TOOL || tool.risk_level == ToolRiskLevel::ReadOnly)
-        }
-        SessionRole::Worker | SessionRole::Standard | SessionRole::Manager => true,
-    }
+    // Worker keeps one static native tool list across read_only/write turns so resuming
+    // preserves the prompt cache; Orchestrator enforces read-only restrictions at runtime.
+    filter.allows(name)
 }
 
 fn append_manager_tool_hint(schema: &mut ToolSchema) {
