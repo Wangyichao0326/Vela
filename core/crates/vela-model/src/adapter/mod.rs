@@ -21,11 +21,12 @@ pub(crate) use web_search::official_endpoint;
 use std::fmt;
 
 use serde_json::{Value as JsonValue, json};
+use sha2::{Digest, Sha256};
 use vela_protocol::contracts::config::{ModelProtocol, ProtocolDialect};
 use vela_protocol::contracts::model::{ModelGenerate, ModelGenerateReply};
 use vela_protocol::{
-    ConversationMessage, FinishReason, ModelCapabilities, SecretString, SystemError,
-    ThinkingEffort, TokenUsage, ToolArguments, ToolOutcome,
+    ConversationMessage, FinishReason, ModelCapabilities, ModelVisibility, SecretString,
+    SystemError, ThinkingEffort, TokenUsage, ToolArguments, ToolOutcome,
 };
 
 pub(crate) use accumulator::{DeltaSink, StreamAccumulator};
@@ -258,6 +259,7 @@ pub(crate) struct RequestAdapter {
     inner: Box<dyn ProviderAdapter>,
     workspace_search_alias: Option<deepseek::WorkspaceSearchAlias>,
     session_id: Option<String>,
+    send_prompt_cache_key: bool,
 }
 
 impl RequestAdapter {
@@ -300,10 +302,14 @@ pub(crate) fn adapter_for_request(
     } else {
         None
     };
+    let send_prompt_cache_key = dialect == ProtocolDialect::Standard
+        && protocol == ModelProtocol::Responses
+        && official_endpoint(dialect, protocol, ctx.base_url);
     RequestAdapter {
         inner,
         workspace_search_alias,
         session_id: None,
+        send_prompt_cache_key,
     }
 }
 
@@ -325,6 +331,12 @@ impl ProviderAdapter for RequestAdapter {
             ctx.base_url,
             self.session_id.as_deref(),
             &mut encoded.headers,
+        );
+        apply_prompt_cache_key(
+            self.send_prompt_cache_key,
+            self.session_id.as_deref(),
+            req,
+            &mut encoded.body,
         );
         Ok(encoded)
     }
@@ -469,5 +481,178 @@ pub(super) const fn encode_openai_reasoning_effort(effort: ThinkingEffort) -> &'
     match effort {
         ThinkingEffort::Off => "none",
         _ => effort.as_str(),
+    }
+}
+
+fn apply_prompt_cache_key(
+    enabled: bool,
+    session_id: Option<&str>,
+    req: &ModelGenerate,
+    body: &mut JsonValue,
+) {
+    if !enabled
+        || !req
+            .cache_hints
+            .is_some_and(|hints| hints.cache_static_prefix)
+        || !matches!(
+            req.visibility,
+            ModelVisibility::UserFacing | ModelVisibility::InternalSilent
+        )
+    {
+        return;
+    }
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if obj.contains_key("prompt_cache_key") {
+        return;
+    }
+    let Some(raw) = session_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let key = if raw.len() <= 64 {
+        raw.to_owned()
+    } else {
+        format!("{:x}", Sha256::digest(raw.as_bytes()))
+    };
+    obj.insert("prompt_cache_key".to_owned(), JsonValue::String(key));
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_util::sync::CancellationToken;
+    use vela_protocol::{CacheHints, ModelOptions};
+
+    use super::*;
+
+    fn req_with(visibility: ModelVisibility, cache_hints: Option<CacheHints>) -> ModelGenerate {
+        ModelGenerate {
+            model_id: "gpt-6.2-sol".to_owned(),
+            expected_config_revision: 1,
+            system_prompt: Some("Vela".to_owned()),
+            messages: vec![ConversationMessage::user_text("hi")],
+            tools: vec![],
+            allow_hosted_web_search: false,
+            cache_hints,
+            visibility,
+            options: ModelOptions::default(),
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    fn official_ctx(caps: &ModelCapabilities) -> AdapterRequestContext<'_> {
+        AdapterRequestContext {
+            provider_name: "openai",
+            wire_model_id: "gpt-6.2-sol",
+            base_url: "https://api.openai.com/v1",
+            api_key: None,
+            capabilities: caps,
+        }
+    }
+
+    fn static_cache_hints() -> CacheHints {
+        CacheHints {
+            cache_static_prefix: true,
+            history_anchor_msg_index: None,
+        }
+    }
+
+    #[test]
+    fn openai_responses_sets_and_hashes_prompt_cache_key() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let caps = ModelCapabilities::default();
+        let ctx = official_ctx(&caps);
+        let static_cache = Some(static_cache_hints());
+
+        for visibility in [ModelVisibility::UserFacing, ModelVisibility::InternalSilent] {
+            let req = req_with(visibility, static_cache);
+            let body = adapter_for_request(
+                ProtocolDialect::Standard,
+                ModelProtocol::Responses,
+                &ctx,
+                &req,
+            )
+            .with_session_id(Some("sess-123".to_owned()))
+            .encode_request(&ctx, &req)?
+            .body;
+            assert_eq!(body["prompt_cache_key"], "sess-123");
+        }
+
+        let long_id = "s".repeat(80);
+        let req = req_with(ModelVisibility::UserFacing, static_cache);
+        let hashed = adapter_for_request(
+            ProtocolDialect::Standard,
+            ModelProtocol::Responses,
+            &ctx,
+            &req,
+        )
+        .with_session_id(Some(long_id.clone()))
+        .encode_request(&ctx, &req)?
+        .body["prompt_cache_key"]
+            .as_str()
+            .ok_or("missing hashed key")?
+            .to_owned();
+        assert_eq!(hashed.len(), 64);
+        assert_ne!(hashed, long_id);
+        assert_eq!(hashed, format!("{:x}", Sha256::digest(long_id.as_bytes())));
+        Ok(())
+    }
+
+    fn assert_no_cache_key(
+        (dialect, protocol): (ProtocolDialect, ModelProtocol),
+        ctx: &AdapterRequestContext<'_>,
+        visibility: ModelVisibility,
+        hints: Option<CacheHints>,
+        sid: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let req = req_with(visibility, hints);
+        let body = adapter_for_request(dialect, protocol, ctx, &req)
+            .with_session_id(sid.map(str::to_owned))
+            .encode_request(ctx, &req)?
+            .body;
+        assert!(
+            body.get("prompt_cache_key").is_none(),
+            "unexpected prompt_cache_key for ({dialect:?}, {protocol:?}, {visibility:?})"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn prompt_cache_key_skips_ineligible_requests() -> Result<(), Box<dyn std::error::Error>> {
+        use ModelProtocol::{ChatCompletions, Responses};
+        use ModelVisibility::{ConnectivityProbe, SearchTool, UserFacing};
+        use ProtocolDialect::{DeepSeek, Standard};
+        let caps = ModelCapabilities::default();
+        let ctx = official_ctx(&caps);
+        let gateway_ctx = AdapterRequestContext {
+            base_url: "https://gateway.example.com/v1",
+            ..ctx
+        };
+        let on = Some(static_cache_hints());
+        let off = Some(CacheHints {
+            cache_static_prefix: false,
+            history_anchor_msg_index: None,
+        });
+        assert_no_cache_key(
+            (Standard, Responses),
+            &gateway_ctx,
+            UserFacing,
+            on,
+            Some("s"),
+        )?;
+        assert_no_cache_key((Standard, ChatCompletions), &ctx, UserFacing, on, Some("s"))?;
+        assert_no_cache_key((DeepSeek, Responses), &ctx, UserFacing, on, Some("s"))?;
+        assert_no_cache_key(
+            (Standard, Responses),
+            &ctx,
+            ConnectivityProbe,
+            on,
+            Some("s"),
+        )?;
+        assert_no_cache_key((Standard, Responses), &ctx, SearchTool, on, Some("s"))?;
+        assert_no_cache_key((Standard, Responses), &ctx, UserFacing, None, Some("s"))?;
+        assert_no_cache_key((Standard, Responses), &ctx, UserFacing, off, Some("s"))?;
+        assert_no_cache_key((Standard, Responses), &ctx, UserFacing, on, None)?;
+        Ok(())
     }
 }

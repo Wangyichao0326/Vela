@@ -183,6 +183,10 @@ fn assert_anthropic_follow_up(request: &HttpRequest) -> Result<(), Box<dyn Error
         ])
     );
     assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "toolu_a");
+    assert_eq!(
+        body["messages"][2]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
     Ok(())
 }
 

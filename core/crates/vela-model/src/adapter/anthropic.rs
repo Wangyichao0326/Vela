@@ -3,7 +3,9 @@
 use serde_json::{Value, json};
 use vela_protocol::contracts::config::ModelProtocol;
 use vela_protocol::contracts::model::ModelGenerate;
-use vela_protocol::{MessageRole, SystemError, ThinkingEffort, ThinkingMode, ToolOutcome};
+use vela_protocol::{
+    MessageRole, ModelVisibility, SystemError, ThinkingEffort, ThinkingMode, ToolOutcome,
+};
 
 use super::{
     AdapterRequestContext, EncodedRequest, NonStreamingResponse, ParsedStreamChunk,
@@ -191,19 +193,48 @@ fn encode_messages(
         if content.is_empty() {
             continue;
         }
-        if Some(index) == anchor
-            && let Some(block) = content.iter_mut().rev().find(|block| {
-                matches!(
-                    block["type"].as_str(),
-                    Some("text" | "tool_use" | "tool_result")
-                )
-            })
-        {
-            cache_breakpoint(block);
+        if Some(index) == anchor {
+            mark_last_cacheable_block(&mut content);
         }
         messages.push(json!({ "role": role, "content": content }));
     }
+    if req
+        .cache_hints
+        .is_some_and(|hints| hints.cache_static_prefix)
+        && req.visibility == ModelVisibility::UserFacing
+    {
+        mark_rolling_tail_breakpoint(&mut messages);
+    }
     messages
+}
+
+fn mark_rolling_tail_breakpoint(messages: &mut [Value]) {
+    if let Some(last) = messages.iter_mut().rev().find(|msg| {
+        msg["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(is_cacheable_block))
+    }) && let Some(blocks) = last["content"].as_array_mut()
+    {
+        mark_last_cacheable_block(blocks);
+    }
+}
+
+fn is_cacheable_block(block: &Value) -> bool {
+    matches!(
+        block["type"].as_str(),
+        Some("text" | "tool_use" | "tool_result")
+    )
+}
+
+fn mark_last_cacheable_block(content: &mut [Value]) {
+    if let Some(block) = content
+        .iter_mut()
+        .rev()
+        .find(|block| is_cacheable_block(block))
+        && block.get("cache_control").is_none()
+    {
+        cache_breakpoint(block);
+    }
 }
 
 fn text_block(text: &str) -> Vec<Value> {
@@ -261,4 +292,148 @@ fn encode_thinking(
         body["output_config"] = json!({ "effort": level });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_util::sync::CancellationToken;
+    use vela_protocol::{
+        CacheHints, ConversationMessage, ModelCapabilities, ModelOptions, ProviderReplay,
+        ToolResult,
+    };
+
+    use super::*;
+
+    fn test_ctx(caps: &ModelCapabilities) -> AdapterRequestContext<'_> {
+        AdapterRequestContext {
+            provider_name: "anthropic",
+            wire_model_id: "claude-sonnet-4-6",
+            base_url: "https://api.anthropic.com",
+            api_key: None,
+            capabilities: caps,
+        }
+    }
+
+    fn base_req(visibility: ModelVisibility, cache_hints: Option<CacheHints>) -> ModelGenerate {
+        ModelGenerate {
+            model_id: "claude-sonnet-4-6".to_owned(),
+            expected_config_revision: 1,
+            system_prompt: Some("Vela".to_owned()),
+            messages: vec![
+                ConversationMessage::user_text("first"),
+                ConversationMessage::assistant(
+                    vec![vela_protocol::ContentPart::Text("second".to_owned())],
+                    vec![],
+                ),
+                ConversationMessage::tool_results(vec![ToolResult::success(
+                    vela_protocol::ToolCallId::new("toolu_1")
+                        .unwrap_or_else(|e| unreachable!("{e}")),
+                    "files",
+                    "third",
+                    None,
+                )]),
+            ],
+            tools: vec![],
+            cache_hints,
+            allow_hosted_web_search: false,
+            visibility,
+            options: ModelOptions::default(),
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    #[test]
+    fn rolling_breakpoint_marks_last_cacheable_user_facing_message()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let caps = ModelCapabilities::default();
+        let ctx = test_ctx(&caps);
+        let adapter = AnthropicAdapter {
+            hosted_search: false,
+        };
+        let req = base_req(
+            ModelVisibility::UserFacing,
+            Some(CacheHints {
+                cache_static_prefix: true,
+                history_anchor_msg_index: None,
+            }),
+        );
+        let body = adapter.encode_request(&ctx, &req)?.body;
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(
+            body["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(
+            body["messages"][2]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn silent_requests_skip_rolling_tail_breakpoint_and_preserve_anchor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let caps = ModelCapabilities::default();
+        let ctx = test_ctx(&caps);
+        let adapter = AnthropicAdapter {
+            hosted_search: false,
+        };
+        let req = base_req(
+            ModelVisibility::InternalSilent,
+            Some(CacheHints {
+                cache_static_prefix: true,
+                history_anchor_msg_index: Some(0),
+            }),
+        );
+        let body = adapter.encode_request(&ctx, &req)?.body;
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert!(
+            body["messages"][2]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rolling_breakpoint_skips_thinking_only_tail_and_avoids_duplicate_on_anchor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let caps = ModelCapabilities::default();
+        let ctx = test_ctx(&caps);
+        let adapter = AnthropicAdapter {
+            hosted_search: false,
+        };
+        let mut req = base_req(
+            ModelVisibility::UserFacing,
+            Some(CacheHints {
+                cache_static_prefix: true,
+                history_anchor_msg_index: Some(1),
+            }),
+        );
+        let mut thinking_only = ConversationMessage::assistant(vec![], vec![]);
+        thinking_only.provider_replay = Some(Box::new(ProviderReplay {
+            protocol: ModelProtocol::Messages,
+            provider: "anthropic".to_owned(),
+            model: "claude-sonnet-4-6".to_owned(),
+            parts: vec![json!({"type":"thinking","thinking":"plan","signature":"sig"})],
+        }));
+        req.messages[2] = thinking_only;
+
+        let body = adapter.encode_request(&ctx, &req)?.body;
+        assert_eq!(
+            body["messages"][1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert!(
+            body["messages"][2]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(body.to_string().matches("cache_control").count(), 2);
+        Ok(())
+    }
 }
