@@ -373,7 +373,9 @@ fn append_model_status_spans(
             if idx > 0 {
                 spans.push(Span::styled(" · ", sep_style));
             }
-            let style = if idx == 1 {
+            let style = if part == "W" {
+                Style::new().fg(palette.accent_approval)
+            } else if idx == 1 {
                 palette.text_secondary()
             } else {
                 muted
@@ -412,6 +414,10 @@ fn format_model_badge(store: &AppStore, include_context: bool) -> Option<String>
             |effort| i18n::text(store.config.language(), effort_key(effort))
         ),
     );
+
+    if store.config.has_hybrid_workers() {
+        let _ = write!(badge, " · W");
+    }
 
     if include_context
         && let Some(ws) = store.sessions.active_session_state()

@@ -21,7 +21,7 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
     let profile = &input.request.profile;
     let child = input.session.is_sub_session();
     let role = effective_role(child, input.request.role);
-    let has_hand = role == vela_protocol::SessionRole::Brain && input.request.has_hand;
+    let allow_write = role == vela_protocol::SessionRole::Worker && input.request.allow_write;
     let workspace_root = input
         .session
         .meta
@@ -43,7 +43,7 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         filter: profile.tool_allowlist.clone(),
         child,
         role,
-        has_hand,
+        allow_write,
         tool_calling: caps.tool_calling,
         hosted_search: caps.hosted_web_search,
         search_binding: input
@@ -68,11 +68,17 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         all_tools: &input.metadata.tools,
         allowlist: &profile.tool_allowlist,
         role,
-        has_hand,
+        allow_write,
         capabilities: caps,
     });
     Arc::new(StaticPrompt {
-        system_prompt: build_system_prompt(&profile.system_prompt, role, &tools, &workspace_root),
+        system_prompt: build_system_prompt(
+            &profile.system_prompt,
+            role,
+            allow_write,
+            &tools,
+            &workspace_root,
+        ),
         tools: tools.schemas,
         hosted: tools.allow_hosted_web_search,
         key,
@@ -158,7 +164,15 @@ pub(super) fn prepare(
         .metadata
         .tools
         .iter()
-        .filter(|t| enabled && eligible_extension(t, &prefix.key.filter, prefix.key.role))
+        .filter(|t| {
+            enabled
+                && eligible_extension(
+                    t,
+                    &prefix.key.filter,
+                    prefix.key.role,
+                    prefix.key.allow_write,
+                )
+        })
         .map(|t| (t.schema.name.as_str(), t))
         .collect();
     let catalog: BTreeMap<_, _> = input

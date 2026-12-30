@@ -19,6 +19,13 @@ pub(super) fn handle_overlay(
     now: Instant,
     effects: &mut Vec<StateEffect>,
 ) {
+    let in_model_picker = matches!(
+        store.ui_view.overlay,
+        Some(ActiveOverlay::ModelPicker { .. })
+    );
+    if in_model_picker && super::hybrid::is_saving(store) {
+        return;
+    }
     match store.ui_view.overlay {
         Some(ActiveOverlay::SessionActions(_)) => {
             return super::super::session_actions::handle_dialog(store, event, now, effects);
@@ -32,9 +39,15 @@ pub(super) fn handle_overlay(
         _ => {}
     }
     match event {
-        OverlayEvent::Close => store.ui_view.overlay = None,
+        OverlayEvent::Close => {
+            super::hybrid::discard_draft(store);
+            store.ui_view.overlay = None;
+        }
         OverlayEvent::SelectPrev => move_overlay_selection(store, -1),
         OverlayEvent::SelectNext => move_overlay_selection(store, 1),
+        OverlayEvent::FilterChar(' ') if in_model_picker => {
+            handle_model_picker_space(store, commands);
+        }
         OverlayEvent::FilterChar(ch) => update_overlay_filter(store, commands, Some(ch)),
         OverlayEvent::FilterBackspace => update_overlay_filter(store, commands, None),
         OverlayEvent::Confirm => confirm_overlay(store, commands, now, effects),
@@ -43,31 +56,16 @@ pub(super) fn handle_overlay(
                 update_overlay_filter(store, commands, Some(ch));
             }
         }
-        OverlayEvent::Tab { .. }
-            if matches!(
-                store.ui_view.overlay,
-                Some(ActiveOverlay::ModelPicker { .. })
-            ) =>
-        {
+        OverlayEvent::Tab { .. } if in_model_picker => {
+            super::hybrid::discard_draft(store);
             super::model_menu::open(store, Page::Manage);
         }
         OverlayEvent::Tab { backward } => {
             move_overlay_selection(store, if backward { -1 } else { 1 });
         }
-        OverlayEvent::OpenModelEffort => open_model_effort(store),
-        OverlayEvent::Cursor { left }
-            if matches!(
-                store.ui_view.overlay,
-                Some(ActiveOverlay::ModelPicker { .. })
-            ) =>
-        {
-            if left {
-                store.ui_view.overlay = None;
-            } else if store.config.models.is_empty() {
-                confirm_overlay(store, commands, now, effects);
-            } else {
-                open_model_effort(store);
-            }
+        OverlayEvent::OpenModelEffort => open_model_effort(store, now, effects),
+        OverlayEvent::Cursor { left } if in_model_picker => {
+            handle_model_picker_cursor(store, commands, left, now, effects);
         }
         OverlayEvent::ScrollLines(delta) => scroll_model_picker(store, isize::from(delta)),
         OverlayEvent::PageUp => scroll_model_picker(store, -8),
@@ -81,6 +79,35 @@ pub(super) fn handle_overlay(
         | OverlayEvent::SessionChoice(..)
         | OverlayEvent::EmptyTrashChoice(_)
         | OverlayEvent::ClearField => {}
+    }
+}
+
+fn handle_model_picker_space(store: &mut AppStore, commands: CommandRegistry) {
+    let empty_query = match store.ui_view.overlay.as_ref() {
+        Some(ActiveOverlay::ModelPicker { picker }) => picker.query.is_empty(),
+        _ => false,
+    };
+    if empty_query {
+        super::hybrid::cycle_focused_role(store);
+    } else {
+        update_overlay_filter(store, commands, Some(' '));
+    }
+}
+
+fn handle_model_picker_cursor(
+    store: &mut AppStore,
+    commands: CommandRegistry,
+    left: bool,
+    now: Instant,
+    effects: &mut Vec<StateEffect>,
+) {
+    if left {
+        super::hybrid::discard_draft(store);
+        store.ui_view.overlay = None;
+    } else if store.config.models.is_empty() {
+        confirm_overlay(store, commands, now, effects);
+    } else {
+        open_model_effort(store, now, effects);
     }
 }
 
@@ -99,17 +126,29 @@ fn scroll_model_picker(store: &mut AppStore, delta: isize) {
     }
 }
 
-fn open_model_effort(store: &mut AppStore) {
+fn open_model_effort(store: &mut AppStore, now: Instant, effects: &mut Vec<StateEffect>) {
     let Some(ActiveOverlay::ModelPicker { picker }) = store.ui_view.overlay.as_ref() else {
         return;
     };
-    let model = store
+    let Some(model) = store
         .config
         .matching_models(&picker.query)
         .nth(picker.selected)
-        .filter(|model| supports_effort(model))
-        .cloned();
-    if let Some(model) = model {
+        .cloned()
+    else {
+        return;
+    };
+    if store.config.model_roles(&model).is_worker_only() {
+        super::super::push_toast(
+            store,
+            crate::state::store::ToastLevel::Info,
+            crate::i18n::UiText::key("model-role-effort-auto-hint"),
+            now,
+            effects,
+        );
+        return;
+    }
+    if supports_effort(&model) {
         super::model_menu::open(store, Page::Thinking(model));
     }
 }
@@ -212,6 +251,10 @@ fn confirm_overlay(
             }
         }
         ActiveOverlay::ModelPicker { picker } => {
+            if super::hybrid::confirm_draft(store, effects) {
+                store.ui_view.overlay = Some(ActiveOverlay::ModelPicker { picker });
+                return;
+            }
             let model = store
                 .config
                 .matching_models(&picker.query)

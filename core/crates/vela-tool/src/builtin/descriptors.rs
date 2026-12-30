@@ -62,13 +62,7 @@ pub(crate) fn registrations() -> Vec<ToolDescriptorSummary> {
             true,
         ),
         core_descriptor(
-            delegate_eye_schema(),
-            ToolRiskLevel::ReadOnly,
-            ToolExecutionMode::OrchestratorBuiltin,
-            true,
-        ),
-        core_descriptor(
-            delegate_hand_schema(),
+            worker_schema(),
             ToolRiskLevel::Mutating,
             ToolExecutionMode::OrchestratorBuiltin,
             true,
@@ -308,49 +302,78 @@ fn delegate_task_schema() -> ToolSchema {
         .to_owned(),
         parameters_schema: delegate_task_parameters(
             "Self-contained read-only research instruction including target paths, scope/constraints, and expected summary format.",
+            false,
         ),
     }
 }
 
-fn delegate_eye_schema() -> ToolSchema {
+fn worker_schema() -> ToolSchema {
     ToolSchema {
-        name: vela_protocol::contracts::tool::DELEGATE_EYE.to_owned(),
+        name: vela_protocol::contracts::tool::WORKER_TOOL.to_owned(),
         description: concat!(
-            "Default tool for read-only research, file reading, code search, and inspection in hybrid mode. ",
-            "Delegates a self-contained task to a fast read-only sub-agent (runs in parallel when multiple are called together; ",
-            "editing and nested delegation are disabled, shell use must stay read-only, and it has no prior conversation history)."
+            "Default delegation tool in hybrid mode (Manager -> Worker). ",
+            "Assign a self-contained task to a Worker sub-session: use mode=\"write\" directly when scope is clear ",
+            "so the same worker reads, edits, and verifies without redundant re-reads; ",
+            "use mode=\"read_only\" (default) for parallel independent surveys, which return [agent_id=...]. ",
+            "Pass resume=\"<agent_id>\" (optionally upgrading to mode=\"write\") to continue that worker's exact context ",
+            "for follow-up edits, fixes, or verification. Nested delegation is disabled."
         )
         .to_owned(),
-        parameters_schema: delegate_task_parameters(
-            "Self-contained read-only brief: exact question, target paths/scope, constraints, and expected evidence (paths, line ranges, key symbols, [version=...] tags if edits will follow, and uncertainties).",
-        ),
+        parameters_schema: worker_parameters(),
     }
 }
 
-fn delegate_hand_schema() -> ToolSchema {
-    ToolSchema {
-        name: vela_protocol::contracts::tool::DELEGATE_HAND.to_owned(),
-        description: concat!(
-            "Default tool for code edits, file creation, refactors, builds, tests, and mutating commands in hybrid mode. ",
-            "Delegates a self-contained execution task to a worker sub-agent with files, edit, and shell access ",
-            "(runs serially in order; nested delegation is disabled and it has no prior conversation history)."
-        )
-        .to_owned(),
-        parameters_schema: delegate_task_parameters(
-            "Self-contained execution brief: objective, exact target paths/anchors (include [version=...] tags or findings from delegate_eye when available), scope constraints, verification command(s), and required report (changed files, summary, verification output, blockers).",
-        ),
-    }
-}
-
-fn delegate_task_parameters(task_description: &str) -> JsonSchema {
+fn worker_parameters() -> JsonSchema {
     JsonSchema::new(json!({
         "type": "object",
         "properties": {
             "task": {
                 "type": "string",
-                "description": task_description
+                "description": "Self-contained brief: objective, exact target paths/scope, constraints, expected evidence (for read_only), or verification command(s) and required 4-item report (for write). When resuming, reference the earlier context directly instead of repeating files."
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["read_only", "write"],
+                "description": "Permission mode for this run (default: read_only). read_only calls without resume run in parallel with editing and mcp__ disabled. write calls and resumed calls run serially with files, edit, shell, and mcp__ enabled (for write)."
+            },
+            "resume": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional agent_id returned by a previous worker call in this session. Continues that sub-session with its full history and [version=...] tags intact."
+            },
+            "thinking_effort": {
+                "type": "string",
+                "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+                "description": "Optional reasoning effort for this call (use off/low for quick scans or routine edits, medium/high for harder reasoning, or omit for auto/default). Clamped if the worker model supports a narrower set."
             }
         },
+        "required": ["task"],
+        "additionalProperties": false
+    }))
+}
+
+fn delegate_task_parameters(task_description: &str, dynamic_effort: bool) -> JsonSchema {
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "task".to_owned(),
+        json!({
+            "type": "string",
+            "description": task_description
+        }),
+    );
+    if dynamic_effort {
+        properties.insert(
+            "thinking_effort".to_owned(),
+            json!({
+                "type": "string",
+                "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+                "description": "Optional reasoning effort for this delegated call (use off/low for quick scans or trivial edits, medium/high for harder reasoning, or omit for auto/default). Automatically clamped if the target model supports a narrower set."
+            }),
+        );
+    }
+    JsonSchema::new(json!({
+        "type": "object",
+        "properties": properties,
         "required": ["task"],
         "additionalProperties": false
     }))
@@ -442,6 +465,29 @@ mod tests {
         ] {
             assert!(!validator.is_valid(&invalid), "expected invalid: {invalid}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn worker_schema_supports_mode_resume_and_dynamic_effort()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let task_only = serde_json::json!({"task": "scan"});
+        let with_effort = serde_json::json!({"task": "scan", "thinking_effort": "low"});
+        let with_resume = serde_json::json!({
+            "task": "apply patch",
+            "mode": "write",
+            "resume": "child-1",
+            "thinking_effort": "high"
+        });
+        let standard =
+            jsonschema::validator_for(delegate_task_schema().parameters_schema.as_value())?;
+        assert!(standard.is_valid(&task_only));
+        assert!(!standard.is_valid(&with_effort));
+        let worker = jsonschema::validator_for(worker_schema().parameters_schema.as_value())?;
+        assert!(worker.is_valid(&task_only));
+        assert!(worker.is_valid(&with_effort));
+        assert!(worker.is_valid(&with_resume));
+        assert!(!worker.is_valid(&serde_json::json!({"task": "x", "mode": "invalid"})));
         Ok(())
     }
 }

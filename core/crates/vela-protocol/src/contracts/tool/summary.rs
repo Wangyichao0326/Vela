@@ -100,9 +100,7 @@ pub fn summarize_tool_arguments(tool_name: &str, args: &JsonValue) -> String {
         "discover_tools" | "web_search" => {
             join([text(args, "query", 64).map(|query| format!("“{query}”"))])
         }
-        "delegate_task" | "delegate_eye" | "delegate_hand" => {
-            first_line(args, "task").unwrap_or_default()
-        }
+        "delegate_task" | "worker" => first_line(args, "task").unwrap_or_default(),
         _ => extension_summary(args),
     }
 }

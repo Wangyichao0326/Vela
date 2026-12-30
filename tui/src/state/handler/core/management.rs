@@ -270,6 +270,7 @@ pub(in crate::state::handler) fn apply_configured_models(
         !p.is_default && Some(&p.profile_id) == config.active_override.active_profile_id.as_ref()
     });
     config.models = configured.models;
+    config.hybrid = configured.hybrid;
     let profiles = configured.profiles;
     let profile = previous_override
         .and_then(|previous| {

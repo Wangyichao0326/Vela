@@ -28,23 +28,15 @@ pub(crate) struct SavedState {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SavedHybrid {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub configured_eye: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub configured_hand: Option<String>,
+    pub configured_worker: Option<String>,
     /// `None` follows `core.toml`; `Some("")` explicitly clears; `Some("provider/model")` overrides.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub eye: Option<String>,
-    /// `None` follows `core.toml`; `Some("")` explicitly clears; `Some("provider/model")` overrides.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hand: Option<String>,
+    pub worker: Option<String>,
 }
 
 impl SavedHybrid {
     pub(crate) fn is_empty(&self) -> bool {
-        self.configured_eye.is_none()
-            && self.configured_hand.is_none()
-            && self.eye.is_none()
-            && self.hand.is_none()
+        self.configured_worker.is_none() && self.worker.is_none()
     }
 }
 
@@ -54,7 +46,7 @@ pub(crate) struct Selection {
     pub configured_profile: Option<String>,
     pub configured_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub configured_brain: Option<String>,
+    pub configured_manager: Option<String>,
     pub profile: Option<String>,
     pub model: Option<String>,
 }
@@ -124,11 +116,11 @@ impl SavedState {
                 },
             );
         }
-        let configured_brain = configured_hybrid.and_then(|h| h.brain.as_deref());
+        let configured_manager = configured_hybrid.and_then(|h| h.manager.as_deref());
         self.selection.take_if(|choice| {
             choice.configured_model != configured.default_model
                 || choice.configured_profile != configured.default_profile
-                || choice.configured_brain.as_deref() != configured_brain
+                || choice.configured_manager.as_deref() != configured_manager
                 || choice
                     .model
                     .as_deref()
@@ -144,27 +136,18 @@ impl SavedState {
             }
             if let Some(route) = &choice.model {
                 config.core.default_model = Some(route.clone());
-                config.brain_overridden = true;
+                config.manager_overridden = true;
             }
         }
-        let mut eye = config.hybrid.eye.clone();
-        let mut hand = config.hybrid.hand.clone();
+        let mut worker = config.hybrid.worker.clone();
         apply_hybrid_role(
             config,
-            configured_hybrid.and_then(|h| h.eye.as_ref()),
-            &mut self.hybrid.configured_eye,
-            &mut self.hybrid.eye,
-            &mut eye,
+            configured_hybrid.and_then(|h| h.worker.as_ref()),
+            &mut self.hybrid.configured_worker,
+            &mut self.hybrid.worker,
+            &mut worker,
         );
-        apply_hybrid_role(
-            config,
-            configured_hybrid.and_then(|h| h.hand.as_ref()),
-            &mut self.hybrid.configured_hand,
-            &mut self.hybrid.hand,
-            &mut hand,
-        );
-        config.hybrid.eye = eye;
-        config.hybrid.hand = hand;
+        config.hybrid.worker = worker;
         self.thinking_efforts.retain(|name, efforts| {
             efforts.retain(|id, _| available(config, name, id));
             !efforts.is_empty()

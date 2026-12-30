@@ -206,7 +206,7 @@ pub struct ConfigState {
     pub revision: u64,
     /// Core runtime settings.
     pub core: CoreConfig,
-    /// Resolved hybrid multi-model delegation routing (`brain` / `eye` / `hand`).
+    /// Resolved hybrid multi-model delegation routing (`manager` / `worker`).
     pub hybrid: HybridSnapshot,
     /// Global search routing, never controlled by a workspace.
     pub web_search: vela_protocol::contracts::config::WebSearchConfig,
@@ -409,10 +409,8 @@ impl ConfigState {
                 .map(vela_protocol::contracts::config::HybridRoleRoute::display_route)
         };
         HybridSummary {
-            brain: fmt(&self.hybrid.brain),
-            eye: fmt(&self.hybrid.eye),
-            hand: fmt(&self.hybrid.hand),
-            eye_reuses_hand: self.hybrid.eye_reuses_hand,
+            manager: fmt(&self.hybrid.manager),
+            worker: fmt(&self.hybrid.worker),
         }
     }
 
@@ -476,10 +474,7 @@ fn context_content_eq(lhs: &ContextConfig, rhs: &ContextConfig) -> bool {
 }
 
 fn hybrid_content_eq(lhs: &HybridSnapshot, rhs: &HybridSnapshot) -> bool {
-    lhs.brain == rhs.brain
-        && lhs.eye == rhs.eye
-        && lhs.hand == rhs.hand
-        && lhs.eye_reuses_hand == rhs.eye_reuses_hand
+    lhs.manager == rhs.manager && lhs.worker == rhs.worker
 }
 
 pub(crate) fn default_profile_id() -> ProfileId {

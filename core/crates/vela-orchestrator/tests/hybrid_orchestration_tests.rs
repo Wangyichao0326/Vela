@@ -1,8 +1,9 @@
-//! Black-box integration tests for hybrid `Brain` / `Eye` / `Hand` orchestration:
-//! parallel `Eye`, serial `Hand`, `delegate_task` alias compatibility, `ConfigUpdated` refresh,
-//! and cascading cancellation into active `Hand` child runs.
+//! Black-box integration tests for `Manager` + `Worker` orchestration:
+//! parallel `read_only` surveys returning `[agent_id=...]`, resuming a surveyed worker into
+//! `mode="write"` with full history reuse, cross-session resume rejection, dynamic
+//! `thinking_effort` clamping, `ConfigUpdated` refresh, and cascading cancellation.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
@@ -22,10 +23,6 @@ use vela_protocol::contracts::context::{
     AssembleStats, ContextAssemble, ExtensionRoutes, ModelInput,
 };
 use vela_protocol::contracts::control::ShutdownPhase;
-use vela_protocol::contracts::filesystem::{
-    AuthorizeFilesystem, CompileFilesystem, FilesystemOp, FilesystemPermit, FilesystemPlan,
-    FilesystemResources, FilesystemStep,
-};
 use vela_protocol::contracts::model::{ModelGenerate, ModelGenerateReply};
 use vela_protocol::contracts::orchestrator::{
     RunCancel, RunCancelled, RunFinished, RunStart, RunStarted,
@@ -35,12 +32,13 @@ use vela_protocol::contracts::session::{
     SessionAppendUserMessage, SessionCommitStep, SessionCreate, SessionFinishRun, SessionLoad,
     SessionLoadResult, SessionMeta,
 };
-use vela_protocol::contracts::tool::{DELEGATE_EYE, DELEGATE_HAND, DELEGATE_TASK, ToolExecute};
+use vela_protocol::contracts::tool::{ToolExecute, WORKER_TOOL};
 use vela_protocol::{
     CacheHints, CancelReason, ContentPart, ConversationMessage, Envelope, FinishReason, JsonSchema,
     ModelErrorCode, ModelOptions, PolicyMode, ProfileId, ProfileSnapshot, RunOutcome, SessionId,
-    SessionRole, StepRecord, SystemError, ThinkingEffort, TokenUsage, ToolArguments, ToolCall,
-    ToolCallId, ToolFilter, ToolOutcome, ToolResult, ToolSchema, TraceContext,
+    SessionRole, StepRecord, SystemError, ThinkingCapability, ThinkingEffort, TokenUsage,
+    ToolArguments, ToolCall, ToolCallId, ToolFilter, ToolOutcome, ToolResult, ToolSchema,
+    TraceContext,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -124,11 +122,11 @@ struct HybridMock {
     model_seen: Mutex<Vec<(String, String, Option<ThinkingEffort>)>>,
     order_log: Mutex<Vec<String>>,
     committed: Mutex<HashMap<String, Vec<StepRecord>>>,
-    child_seq: Mutex<u64>,
+    created_count: Mutex<u64>,
     next_seq: Mutex<u64>,
     hybrid_live: Mutex<HybridSnapshot>,
-    hold_hand_model: Mutex<bool>,
-    held_hand: Mutex<Option<vela_bus::ReplyHandle<Result<ModelGenerateReply, SystemError>>>>,
+    hold_worker_model: Mutex<bool>,
+    held_worker: Mutex<Option<vela_bus::ReplyHandle<Result<ModelGenerateReply, SystemError>>>>,
 }
 
 impl HybridMock {
@@ -141,11 +139,11 @@ impl HybridMock {
             model_seen: Mutex::new(Vec::new()),
             order_log: Mutex::new(Vec::new()),
             committed: Mutex::new(HashMap::new()),
-            child_seq: Mutex::new(0),
+            created_count: Mutex::new(0),
             next_seq: Mutex::new(0),
             hybrid_live: Mutex::new(HybridSnapshot::default()),
-            hold_hand_model: Mutex::new(false),
-            held_hand: Mutex::new(None),
+            hold_worker_model: Mutex::new(false),
+            held_worker: Mutex::new(None),
         })
     }
 
@@ -154,6 +152,19 @@ impl HybridMock {
         for name in names {
             map.insert((*name).to_owned(), root_meta(name));
         }
+    }
+
+    fn seed_foreign_child(&self, id: &str, owner: &str) {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| unreachable!("{e}"));
+        map.insert(
+            id.to_owned(),
+            SessionMeta {
+                session_id: sid(id),
+                root_session_id: sid(owner),
+                parent_session_id: Some(sid(owner)),
+                ..root_meta(id)
+            },
+        );
     }
 
     fn queue(&self, session: &str, replies: Vec<ModelGenerateReply>) {
@@ -198,7 +209,10 @@ fn reg_session_mocks(
         .register_command::<SessionCreate>(mod_id, mb.clone(), DeliveryLane::Normal)
         .unwrap_or_else(|e| unreachable!("{e}"));
     table.on_command::<SessionCreate>(op, move |_ctx, req, r| {
-        let mut seq = e.child_seq.lock().unwrap_or_else(|e| unreachable!("{e}"));
+        let mut seq = e
+            .created_count
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}"));
         *seq += 1;
         let id = format!("child-{seq}");
         let parent = req
@@ -252,14 +266,7 @@ fn reg_session_commit(
         let steps = map
             .entry(req.payload.session_id.as_str().to_owned())
             .or_default();
-        if let Some(existing) = steps
-            .iter_mut()
-            .find(|s| s.step_index == req.payload.step.step_index)
-        {
-            *existing = req.payload.step;
-        } else {
-            steps.push(req.payload.step);
-        }
+        steps.push(req.payload.step);
         drop(map);
         let mut s = e.next_seq.lock().unwrap_or_else(|e| unreachable!("{e}"));
         *s += 1;
@@ -305,7 +312,7 @@ fn reg_support_mocks(
             .push((
                 req.payload.session_id.as_str().to_owned(),
                 req.payload.role,
-                req.payload.has_hand,
+                req.payload.allow_write,
             ));
         let tool = |name: &str| ToolSchema {
             name: name.to_owned(),
@@ -317,7 +324,7 @@ fn reg_support_mocks(
             model_id: req.payload.profile.model_id,
             system_prompt: String::new(),
             messages: Vec::new(),
-            tools: vec![tool("files"), tool("mcp__repo__push"), tool("mock_after")],
+            tools: vec![tool("mcp__repo__push"), tool("mock_after")],
             allow_hosted_web_search: false,
             cache_hints: CacheHints::default(),
             options: req.payload.profile.model_options,
@@ -337,50 +344,6 @@ fn reg_support_mocks(
             .map(|_| ToolCallVerdict::Allow { matched_rule: None })
             .collect();
         r.reply(Ok(PolicyCheckReply { verdicts }));
-    });
-}
-
-/// Answers the filesystem round-trips with a single `WorkspaceAdd` plan and a live permit.
-fn reg_workspace_add_mocks(
-    bus: &BusHandle,
-    mod_id: &ModuleId,
-    mb: &MailboxSender,
-    table: &mut MockTable,
-) {
-    let op = bus
-        .register_command::<CompileFilesystem>(mod_id, mb.clone(), DeliveryLane::Normal)
-        .unwrap_or_else(|e| unreachable!("{e}"));
-    table.on_command::<CompileFilesystem>(op, |_ctx, req, r| {
-        let plan = FilesystemPlan::compiled(
-            req.meta.trace.clone(),
-            req.payload,
-            vec![FilesystemStep {
-                id: "workspace_add".to_owned(),
-                workspace: "workspace".to_owned(),
-                op: FilesystemOp::WorkspaceAdd {
-                    id: "extra".to_owned(),
-                    path: "/tmp".to_owned(),
-                    description: None,
-                },
-            }],
-        );
-        r.reply(Ok(Ok(plan)));
-    });
-    let op = bus
-        .register_command::<AuthorizeFilesystem>(mod_id, mb.clone(), DeliveryLane::Normal)
-        .unwrap_or_else(|e| unreachable!("{e}"));
-    table.on_command::<AuthorizeFilesystem>(op, |_ctx, req, r| {
-        r.reply(Ok(Ok(FilesystemPermit::issue(
-            req.payload.0.clone(),
-            1,
-            vela_protocol::CancellationToken::new(),
-            FilesystemResources {
-                root: None,
-                workspace_roots: BTreeMap::new(),
-                targets: Vec::new(),
-                allows_path: Box::new(|_| true),
-            },
-        ))));
     });
 }
 
@@ -413,11 +376,11 @@ fn reg_model_and_tool_mocks(
             ));
         if s.starts_with("child-")
             && *e
-                .hold_hand_model
+                .hold_worker_model
                 .lock()
                 .unwrap_or_else(|e| unreachable!("{e}"))
         {
-            *e.held_hand.lock().unwrap_or_else(|e| unreachable!("{e}")) = Some(r);
+            *e.held_worker.lock().unwrap_or_else(|e| unreachable!("{e}")) = Some(r);
             return;
         }
         e.order_log
@@ -471,7 +434,6 @@ fn start_harness(
         move |bus, mb, table| {
             reg_session_mocks(bus, &mod_id, mb, table, &e);
             reg_support_mocks(bus, &mod_id, mb, table, &e);
-            reg_workspace_add_mocks(bus, &mod_id, mb, table);
             reg_model_and_tool_mocks(bus, &mod_id, mb, table, &e);
         },
     )?;
@@ -543,27 +505,39 @@ fn wait_finished(rx: &mpsc::Receiver<Evt>, session: &str) -> TestResult {
     Err(format!("session {session} did not finish").into())
 }
 
-fn route(model_id: &str, effort: Option<ThinkingEffort>) -> HybridRoleRoute {
+fn worker_route(model_id: &str) -> HybridRoleRoute {
     HybridRoleRoute {
         model_id: model_id.to_owned(),
-        thinking_effort: effort,
+        thinking: ThinkingCapability {
+            supported: true,
+            supported_efforts: vec![ThinkingEffort::Low, ThinkingEffort::High],
+            default_effort: None,
+        },
     }
 }
 
-fn first_outcome_matches(
+fn tool_outcome_matches(
     env: &HybridMock,
     session: &str,
+    call_id: &str,
     check: impl Fn(&ToolOutcome) -> bool,
 ) -> bool {
+    let target = tcid(call_id);
     env.committed
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}"))
         .get(session)
-        .is_some_and(|steps| check(&steps[0].tool_results[0].outcome))
+        .is_some_and(|steps| {
+            steps.iter().any(|step| {
+                step.tool_results
+                    .iter()
+                    .any(|r| r.tool_call_id == target && check(&r.outcome))
+            })
+        })
 }
 
 #[test]
-fn hybrid_routes_eye_alias_and_runs_hand_serially_with_mcp_access() -> TestResult {
+fn worker_read_only_returns_agent_id_and_resumes_into_write_mode() -> TestResult {
     let env = HybridMock::new();
     env.seed_sessions(&["root"]);
     env.queue(
@@ -571,164 +545,179 @@ fn hybrid_routes_eye_alias_and_runs_hand_serially_with_mcp_access() -> TestResul
         vec![
             reply(
                 "",
+                vec![call(
+                    "s1",
+                    WORKER_TOOL,
+                    json!({"task": "survey", "thinking_effort": "low"}),
+                )],
+                FinishReason::ToolCalls,
+            ),
+            reply(
+                "",
                 vec![
-                    call("c1", DELEGATE_EYE, json!({"task": "scan a"})),
-                    call("c2", DELEGATE_TASK, json!({"task": "scan b"})),
-                    call("c3", DELEGATE_HAND, json!({"task": "edit x"})),
-                    call("c4", "mock_after", json!({})),
+                    call(
+                        "s2",
+                        WORKER_TOOL,
+                        json!({"task": "edit now", "mode": "write", "resume": "child-1", "thinking_effort": "medium"}),
+                    ),
+                    call("s3", "mock_after", json!({})),
                 ],
-                FinishReason::ToolCalls,
-            ),
-            reply("all done", Vec::new(), FinishReason::Stop),
-        ],
-    );
-    // advance_normal_tools spawns child-1 (hand) before advance_subagent_queue spawns eye children.
-    env.queue(
-        "child-1",
-        vec![
-            reply(
-                "",
-                vec![call("h1", "mcp__repo__push", json!({}))],
-                FinishReason::ToolCalls,
-            ),
-            reply("hand", Vec::new(), FinishReason::Stop),
-        ],
-    );
-    env.queue(
-        "child-2",
-        vec![
-            reply(
-                "",
-                vec![call("n1", DELEGATE_HAND, json!({"task": "nested"}))],
-                FinishReason::ToolCalls,
-            ),
-            reply("e1", Vec::new(), FinishReason::Stop),
-        ],
-    );
-    env.queue(
-        "child-3",
-        vec![
-            reply(
-                "",
-                vec![call("n2", "mcp__repo__push", json!({}))],
-                FinishReason::ToolCalls,
-            ),
-            reply("e2", Vec::new(), FinishReason::Stop),
-        ],
-    );
-
-    let hybrid = HybridSnapshot {
-        revision: 2,
-        brain: None,
-        eye: Some(route("flash-eye:alpha", Some(ThinkingEffort::Low))),
-        hand: Some(route("flash-hand:beta", Some(ThinkingEffort::High))),
-        eye_reuses_hand: false,
-    };
-    let (bus, mut runtime, rx) = start_harness(&env, hybrid)?;
-    start_run(&bus, "root")?;
-    wait_finished(&rx, "root")?;
-    assert_mixed_step_outcomes(&env)?;
-    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
-    Ok(())
-}
-
-fn assert_mixed_step_outcomes(env: &HybridMock) -> TestResult {
-    let ctx_seen = env
-        .context_seen
-        .lock()
-        .unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(ctx_seen.contains(&("root".to_owned(), SessionRole::Brain, true)));
-    assert!(ctx_seen.contains(&("child-1".to_owned(), SessionRole::Hand, false)));
-    assert!(ctx_seen.contains(&("child-2".to_owned(), SessionRole::Eye, false)));
-    assert!(ctx_seen.contains(&("child-3".to_owned(), SessionRole::Eye, false)));
-    let models = env
-        .model_seen
-        .lock()
-        .unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(models.iter().any(|(s, m, e)| s == "child-1"
-        && m == "flash-hand:beta"
-        && *e == Some(ThinkingEffort::High)));
-    assert!(models.iter().any(|(s, m, e)| s == "child-2"
-        && m == "flash-eye:alpha"
-        && *e == Some(ThinkingEffort::Low)));
-    assert!(models.iter().any(|(s, m, e)| s == "child-3"
-        && m == "flash-eye:alpha"
-        && *e == Some(ThinkingEffort::Low)));
-    assert!(first_outcome_matches(env, "child-1", |o| matches!(
-        o,
-        ToolOutcome::Success { .. }
-    )));
-    assert!(first_outcome_matches(env, "child-2", |o| matches!(
-        o,
-        ToolOutcome::Error {
-            code: ModelErrorCode::ToolNotFound,
-            ..
-        }
-    )));
-    assert!(first_outcome_matches(env, "child-3", |o| matches!(
-        o,
-        ToolOutcome::Error {
-            code: ModelErrorCode::PolicyDenied,
-            ..
-        }
-    )));
-
-    let order = env.order_log.lock().unwrap_or_else(|e| unreachable!("{e}"));
-    let hand_pos = order
-        .iter()
-        .position(|e| e == "model:child-1")
-        .ok_or("missing hand")?;
-    let after_pos = order
-        .iter()
-        .position(|e| e == "tool:mock_after")
-        .ok_or("missing after")?;
-    assert!(hand_pos < after_pos, "expected serial order: {order:?}");
-    Ok(())
-}
-
-#[test]
-fn eye_only_hybrid_rejects_delegate_hand_and_config_updated_applies_to_new_runs() -> TestResult {
-    let env = HybridMock::new();
-    env.seed_sessions(&["r1", "r2"]);
-    env.queue(
-        "r1",
-        vec![
-            reply(
-                "",
-                vec![call("h1", DELEGATE_HAND, json!({"task": "no"}))],
                 FinishReason::ToolCalls,
             ),
             reply("done", Vec::new(), FinishReason::Stop),
         ],
     );
-    env.queue("r2", vec![reply("done", Vec::new(), FinishReason::Stop)]);
+    env.queue(
+        "child-1",
+        vec![
+            // Run 1 (read_only): MCP push must be denied.
+            reply(
+                "",
+                vec![call("ro-mcp", "mcp__repo__push", json!({}))],
+                FinishReason::ToolCalls,
+            ),
+            reply("survey findings", Vec::new(), FinishReason::Stop),
+            // Run 2 (resumed write): MCP push must succeed in the same session.
+            reply(
+                "",
+                vec![call("rw-mcp", "mcp__repo__push", json!({}))],
+                FinishReason::ToolCalls,
+            ),
+            reply("applied fix", Vec::new(), FinishReason::Stop),
+        ],
+    );
+    let hybrid = HybridSnapshot {
+        revision: 1,
+        manager: None,
+        worker: Some(worker_route("flash:beta")),
+    };
+    let (bus, mut runtime, rx) = start_harness(&env, hybrid)?;
+    start_run(&bus, "root")?;
+    wait_finished(&rx, "root")?;
 
+    assert_resumed_worker_outcomes(&env)?;
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+fn assert_resumed_worker_outcomes(env: &HybridMock) -> TestResult {
+    assert_eq!(
+        *env.created_count
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}")),
+        1,
+        "resuming child-1 must reuse its session instead of creating a new one"
+    );
+    let ctx_seen = env
+        .context_seen
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(ctx_seen.contains(&("root".to_owned(), SessionRole::Manager, false)));
+    assert!(ctx_seen.contains(&("child-1".to_owned(), SessionRole::Worker, false)));
+    assert!(ctx_seen.contains(&("child-1".to_owned(), SessionRole::Worker, true)));
+
+    let models = env
+        .model_seen
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(
+        models
+            .iter()
+            .filter(|(s, m, e)| s == "child-1"
+                && m == "flash:beta"
+                && *e == Some(ThinkingEffort::Low))
+            .count()
+            >= 2
+    );
+
+    let root_steps = env
+        .committed
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .get("root")
+        .cloned()
+        .ok_or("missing root steps")?;
+    assert!(root_steps.iter().any(|step| step.tool_results.iter().any(|r| {
+        r.tool_call_id == tcid("s1")
+            && matches!(&r.outcome, ToolOutcome::Success { content, .. } if content.contains("[agent_id=child-1]"))
+    })));
+    let child_steps = env
+        .committed
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .get("child-1")
+        .cloned()
+        .ok_or("missing child steps")?;
+    assert!(
+        child_steps
+            .iter()
+            .any(|step| step.tool_results.iter().any(|r| {
+                r.tool_call_id == tcid("ro-mcp")
+                    && matches!(
+                        r.outcome,
+                        ToolOutcome::Error {
+                            code: ModelErrorCode::PolicyDenied,
+                            ..
+                        }
+                    )
+            }))
+    );
+    assert!(
+        child_steps
+            .iter()
+            .any(|step| step.tool_results.iter().any(|r| {
+                r.tool_call_id == tcid("rw-mcp") && matches!(r.outcome, ToolOutcome::Success { .. })
+            }))
+    );
+    Ok(())
+}
+
+#[test]
+fn resume_rejects_foreign_child_and_config_updated_activates_manager() -> TestResult {
+    let env = HybridMock::new();
+    env.seed_sessions(&["r1", "other"]);
+    env.seed_foreign_child("foreign-child", "other");
+    env.queue(
+        "r1",
+        vec![
+            reply(
+                "",
+                vec![call(
+                    "bad",
+                    WORKER_TOOL,
+                    json!({"task": "hijack", "resume": "foreign-child"}),
+                )],
+                FinishReason::ToolCalls,
+            ),
+            reply("done", Vec::new(), FinishReason::Stop),
+        ],
+    );
     let initial = HybridSnapshot {
         revision: 1,
-        brain: None,
-        eye: Some(route("flash-eye:alpha", None)),
-        hand: None,
-        eye_reuses_hand: false,
+        manager: None,
+        worker: Some(worker_route("flash:beta")),
     };
     let (bus, mut runtime, rx) = start_harness(&env, initial)?;
     start_run(&bus, "r1")?;
     wait_finished(&rx, "r1")?;
-    assert!(first_outcome_matches(&env, "r1", |o| matches!(
+    assert!(tool_outcome_matches(&env, "r1", "bad", |o| matches!(
         o,
         ToolOutcome::Error {
-            code: ModelErrorCode::ToolNotFound,
+            code: ModelErrorCode::SubAgentFailed,
+            message,
             ..
-        }
+        } if message.contains("does not belong to this session")
     )));
 
+    // Verify dynamic ConfigUpdated activates worker for new sessions.
+    env.seed_sessions(&["r2"]);
+    env.queue("r2", vec![reply("done", Vec::new(), FinishReason::Stop)]);
     *env.hybrid_live
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}")) = HybridSnapshot {
         revision: 3,
-        brain: None,
-        eye: Some(route("flash-eye:alpha", None)),
-        hand: Some(route("flash-hand:beta", None)),
-        eye_reuses_hand: false,
+        manager: None,
+        worker: Some(worker_route("flash:beta")),
     };
     bus.publish_event(&Envelope::new(
         TraceContext::new(),
@@ -744,38 +733,38 @@ fn eye_only_hybrid_rejects_delegate_hand_and_config_updated_applies_to_new_runs(
         env.context_seen
             .lock()
             .unwrap_or_else(|e| unreachable!("{e}"))
-            .contains(&("r2".to_owned(), SessionRole::Brain, true))
+            .contains(&("r2".to_owned(), SessionRole::Manager, false))
     );
     let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
     Ok(())
 }
 
 #[test]
-fn cancel_cascades_into_running_hand_child() -> TestResult {
+fn cancel_cascades_into_running_write_worker() -> TestResult {
     let env = HybridMock::new();
     env.seed_sessions(&["root"]);
-    *env.hold_hand_model
+    *env.hold_worker_model
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}")) = true;
     env.queue(
         "root",
         vec![reply(
             "",
-            vec![call("h1", DELEGATE_HAND, json!({"task": "slow"}))],
+            vec![call(
+                "w1",
+                WORKER_TOOL,
+                json!({"task": "slow", "mode": "write"}),
+            )],
             FinishReason::ToolCalls,
         )],
     );
-
     let hybrid = HybridSnapshot {
         revision: 1,
-        brain: None,
-        eye: Some(route("flash:beta", None)),
-        hand: Some(route("flash:beta", None)),
-        eye_reuses_hand: true,
+        manager: None,
+        worker: Some(worker_route("flash:beta")),
     };
     let (bus, mut runtime, rx) = start_harness(&env, hybrid)?;
     let run_id = start_run(&bus, "root")?;
-
     let mut child_started = false;
     while let Ok(evt) = rx.recv_timeout(Duration::from_secs(2)) {
         if let Evt::Started(s) = evt
@@ -785,7 +774,7 @@ fn cancel_cascades_into_running_hand_child() -> TestResult {
             break;
         }
     }
-    assert!(child_started, "hand child did not start");
+    assert!(child_started, "worker child did not start");
 
     bus.send_command_wait(
         Envelope::new(
@@ -808,59 +797,10 @@ fn cancel_cascades_into_running_hand_child() -> TestResult {
     }
     assert!(cancelled, "parent run did not settle as cancelled");
     let _ = env
-        .held_hand
+        .held_worker
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}"))
         .take();
-    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
-    Ok(())
-}
-
-#[test]
-fn sub_session_workspace_add_is_denied() -> TestResult {
-    let env = HybridMock::new();
-    env.seed_sessions(&["root"]);
-    env.queue(
-        "root",
-        vec![reply(
-            "",
-            vec![call("h1", DELEGATE_HAND, json!({"task": "add a root"}))],
-            FinishReason::ToolCalls,
-        )],
-    );
-    // The hand child asks to add a workspace root before reporting back.
-    env.queue(
-        "child-1",
-        vec![
-            reply(
-                "",
-                vec![call(
-                    "f1",
-                    "files",
-                    json!({"workspace": {"action": "add", "id": "extra", "path": "/tmp"}}),
-                )],
-                FinishReason::ToolCalls,
-            ),
-            reply("hand done", Vec::new(), FinishReason::Stop),
-        ],
-    );
-    let hybrid = HybridSnapshot {
-        revision: 1,
-        brain: None,
-        eye: Some(route("flash:beta", None)),
-        hand: Some(route("flash:beta", None)),
-        eye_reuses_hand: true,
-    };
-    let (bus, mut runtime, rx) = start_harness(&env, hybrid)?;
-    start_run(&bus, "root")?;
-    wait_finished(&rx, "root")?;
-    assert!(first_outcome_matches(&env, "child-1", |o| matches!(
-        o,
-        ToolOutcome::Error {
-            code: ModelErrorCode::PolicyDenied,
-            ..
-        }
-    )));
     let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
     Ok(())
 }

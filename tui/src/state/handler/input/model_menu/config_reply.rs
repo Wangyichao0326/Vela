@@ -29,6 +29,10 @@ pub(in crate::state::handler) fn config_result(
 ) {
     // Refresh the in-memory view for the next attempt. Never replay an edit
     // against a new provider or profile without a fresh user action.
+    if super::super::hybrid::owns_request(store, id) {
+        super::super::hybrid::handle_config_result(store, outcome, now, effects);
+        return;
+    }
     if outcome.is_err() {
         effects.push(StateEffect::RefreshModels);
     }
@@ -106,16 +110,6 @@ pub(in crate::state::handler) fn config_result(
             }
         }
         Ok(configured) => {
-            let was_active = matches!(
-                &after,
-                AfterSave::Thinking(model)
-                    if store
-                        .config
-                        .active_override
-                        .selected_model
-                        .as_ref()
-                        .is_some_and(|current| current.matches(model))
-            );
             apply_configured_models(store, configured);
             if let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut() {
                 menu.pending = None;
@@ -124,19 +118,19 @@ pub(in crate::state::handler) fn config_result(
                 }
             }
             match after {
-                AfterSave::Thinking(model) => {
-                    store.ui_view.overlay = None;
-                    if was_active {
-                        push_toast(
-                            store,
-                            ToastLevel::Info,
-                            UiText::key("model-thinking-saved"),
-                            now,
-                            effects,
-                        );
-                    } else {
-                        select_model(store, &model, now, effects);
-                    }
+                AfterSave::Thinking(_) => {
+                    let root = match store.ui_view.overlay.as_mut() {
+                        Some(ActiveOverlay::ModelManager(menu)) => menu.root.take(),
+                        _ => None,
+                    };
+                    super::restore_picker(store, root);
+                    push_toast(
+                        store,
+                        ToastLevel::Info,
+                        UiText::key("model-thinking-saved"),
+                        now,
+                        effects,
+                    );
                 }
                 AfterSave::Provider { name, add_models } => {
                     if let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut()
@@ -308,12 +302,23 @@ mod tests {
     }
 
     #[test]
-    fn thinking_page_right_switches_inactive_model() -> Result<(), &'static str> {
+    fn thinking_page_right_updates_inactive_model_without_switching_brain()
+    -> Result<(), &'static str> {
+        use crate::state::store::PickerState;
         use vela_protocol::ThinkingEffort::Low;
 
         let mut fixture = ThinkingFixture::new();
         let now = Instant::now();
         let mut effects = Vec::new();
+        fixture.store.ui_view.overlay = Some(ActiveOverlay::ModelPicker {
+            picker: PickerState {
+                query: "m".into(),
+                selected: 1,
+            },
+        });
+        let mut draft = fixture.store.config.committed_hybrid_draft();
+        draft.worker = Some(("opencode-go".into(), "m2".into()));
+        fixture.store.config.hybrid_draft = Some(draft);
         open(
             &mut fixture.store,
             Page::Thinking(fixture.models[1].clone()),
@@ -339,22 +344,25 @@ mod tests {
                 provider: "opencode-go".into(),
                 model: "m2".into(),
                 effort: Some(Low),
-                make_default: true,
+                make_default: false,
             }
         );
-        let updated = fixture.configured(2, Some(Low), Some(Low), 1);
+        let updated = fixture.configured(2, Some(Low), Some(Low), 0);
         config_result(&mut fixture.store, id, Ok(updated), now, &mut effects);
-        assert!(fixture.store.ui_view.overlay.is_none());
-        assert_eq!(fixture.active_summary(), Some(("m2", Some(Low))));
+        assert_eq!(
+            fixture.store.ui_view.overlay,
+            Some(ActiveOverlay::ModelPicker {
+                picker: PickerState {
+                    query: "m".into(),
+                    selected: 1,
+                },
+            })
+        );
+        assert_eq!(fixture.active_summary(), Some(("m1", Some(Low))));
+        assert!(fixture.store.config.hybrid_draft.is_some());
         assert_eq!(
             fixture.toast_text(),
-            Some(
-                UiText::with_args(
-                    "model-switched",
-                    [("provider", "opencode-go"), ("model", "m2")]
-                )
-                .display(fixture.store.config.language())
-            )
+            Some(UiText::key("model-thinking-saved").display(fixture.store.config.language()))
         );
         Ok(())
     }
@@ -391,7 +399,7 @@ mod tests {
                 provider: "opencode-go".into(),
                 model: "m1".into(),
                 effort: Some(High),
-                make_default: true,
+                make_default: false,
             }
         );
         let updated = fixture.configured(2, Some(High), Some(High), 0);

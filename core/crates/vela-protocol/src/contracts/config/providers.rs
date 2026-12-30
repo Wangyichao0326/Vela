@@ -9,7 +9,7 @@ use crate::core::envelope::Command;
 use crate::core::error::SystemError;
 use crate::core::id::{ProfileId, SecretString};
 use crate::domain::execution::PolicyMode;
-use crate::domain::model::{ProfileSnapshot, ThinkingEffort};
+use crate::domain::model::{ProfileSnapshot, ThinkingCapability, ThinkingEffort};
 
 use super::auth::OAuthBinding;
 use super::protocol::{ModelSpec, ProviderProtocols};
@@ -112,7 +112,7 @@ pub enum ConfigSection {
     Gateway,
     /// External extension and MCP declarations.
     Extensions,
-    /// Hybrid multi-model delegation routing (`brain` / `eye` / `hand`).
+    /// Hybrid multi-model delegation routing (`manager` / `worker`).
     Hybrid,
 }
 
@@ -204,13 +204,13 @@ impl Command for ConfigGetProviders {
     type Reply = Result<ProviderSnapshot, SystemError>;
 }
 
-/// Resolved internal route and saved reasoning preference for a hybrid delegation role.
+/// Resolved internal route and thinking capability for a hybrid delegation role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HybridRoleRoute {
     /// Internal model route (`"model:provider"`).
     pub model_id: String,
-    /// Reasoning effort preference inherited from the target model's saved settings.
-    pub thinking_effort: Option<ThinkingEffort>,
+    /// Target model's thinking capability snapshot.
+    pub thinking: ThinkingCapability,
 }
 
 impl HybridRoleRoute {
@@ -226,33 +226,22 @@ impl HybridRoleRoute {
 
 /// Active hybrid multi-model routing snapshot.
 ///
-/// Hybrid mode activates implicitly whenever `eye` or `hand` is configured (no separate toggle).
-/// When `eye` is omitted while `hand` is set, `eye` reuses `hand`'s model under a read-only shell.
+/// Hybrid mode activates implicitly whenever `worker` is configured (no separate toggle).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HybridSnapshot {
     /// Active configuration revision.
     pub revision: u64,
-    /// Optional explicit `[hybrid].brain` route (`"model:provider"`).
-    pub brain: Option<HybridRoleRoute>,
-    /// Effective read-only research model (`delegate_eye` / `delegate_task`).
-    pub eye: Option<HybridRoleRoute>,
-    /// Configured writable execution model (`delegate_hand`).
-    pub hand: Option<HybridRoleRoute>,
-    /// `true` when `eye` was implicitly populated from `hand`.
-    pub eye_reuses_hand: bool,
+    /// Optional explicit `[hybrid].manager` route (`"model:provider"`).
+    pub manager: Option<HybridRoleRoute>,
+    /// Configured `worker` sub-session model (`worker`).
+    pub worker: Option<HybridRoleRoute>,
 }
 
 impl HybridSnapshot {
-    /// Returns `true` when hybrid delegation is active (either `eye` or `hand` is configured).
+    /// Returns `true` when hybrid delegation is active (`worker` is configured).
     #[must_use]
     pub const fn is_active(&self) -> bool {
-        self.eye.is_some() || self.hand.is_some()
-    }
-
-    /// Returns `true` when `delegate_hand` is available.
-    #[must_use]
-    pub const fn has_hand(&self) -> bool {
-        self.hand.is_some()
+        self.worker.is_some()
     }
 }
 

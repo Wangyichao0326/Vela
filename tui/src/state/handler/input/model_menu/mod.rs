@@ -237,7 +237,7 @@ fn menu_navigation(event: OverlayEvent, selected: Option<&Action>) -> OverlayEve
     }
 }
 
-fn restore_picker(store: &mut AppStore, root: Option<PickerState>) {
+pub(super) fn restore_picker(store: &mut AppStore, root: Option<PickerState>) {
     store.ui_view.overlay = root.map(|mut picker| {
         let last = store
             .config

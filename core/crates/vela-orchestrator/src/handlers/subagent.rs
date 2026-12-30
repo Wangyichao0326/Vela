@@ -1,4 +1,4 @@
-//! Single-level `Eye` (parallel read-only) and `Hand` (serial writable) sub-agent lifecycle.
+//! Single-level `Worker` (read-only parallel, write/resume serial) and legacy `delegate_task` lifecycle.
 
 use std::time::Instant;
 
@@ -6,12 +6,17 @@ use tracing::debug;
 use vela_bus::{BusHandle, DispatchTable, ModuleContext};
 use vela_protocol::contracts::config::{ConfigGetProfile, HybridSnapshot};
 use vela_protocol::contracts::orchestrator::RunStarted;
-use vela_protocol::contracts::session::{SessionCreate, SessionMeta};
-use vela_protocol::contracts::tool::{ToolFinished, ToolStarted, summarize_tool_arguments};
+use vela_protocol::contracts::session::{
+    LoadView, SessionCreate, SessionLoad, SessionLoadResult, SessionMeta,
+};
+use vela_protocol::contracts::tool::{
+    ToolFinished, ToolStarted, WorkerMode, summarize_tool_arguments,
+};
 use vela_protocol::{
     BusError, CancelReason, CancellationToken, ConversationMessage, Envelope, MessageId,
-    ModelFacingError, ProfileId, ProfileSnapshot, RunId, RunOutcome, SessionRole, StepIndex,
-    SystemError, TokenUsage, ToolArguments, ToolCallId, ToolResult, ToolRiskLevel, TraceContext,
+    ModelFacingError, ProfileId, ProfileSnapshot, RunId, RunOutcome, SessionId, SessionRole,
+    StepIndex, SystemError, ThinkingEffort, TokenUsage, ToolArguments, ToolCallId, ToolResult,
+    ToolRiskLevel, TraceContext,
 };
 
 use crate::handlers::{settlement, step, tool_exec};
@@ -20,7 +25,7 @@ use crate::run::phase::{ChildTaskState, ExecutingToolsState, PendingSubAgent, St
 use crate::run::settlement::build_child_completion_result;
 use crate::run::state::TerminalIntent;
 use crate::run::subagent::{
-    synthesize_eye_profile, synthesize_hand_profile, synthesize_restricted_subagent_profile,
+    DelegationCall, synthesize_restricted_subagent_profile, synthesize_worker_profile,
 };
 use crate::run::working_state::init_working_state;
 use crate::service::{OrchestratorServiceState, ReplyTargetRoute, allocate_run_id};
@@ -40,7 +45,7 @@ pub(crate) struct ChildSettlementInfo<'a> {
 
 struct SpawnDispatchRequest {
     pending: PendingSubAgent,
-    parent_session_id: vela_protocol::SessionId,
+    parent_session_id: SessionId,
     working_directory: std::path::PathBuf,
     default_profile_id: ProfileId,
     role: SessionRole,
@@ -57,8 +62,7 @@ pub(super) fn register(
     });
 }
 
-/// The orchestrator owns the entire delegation lifecycle, including queueing and validation
-/// failures. All events use the parent step trace, never the child's trace.
+/// Publishes start/immediate-finish lifecycle events for parallel delegation slots.
 pub(super) fn publish_delegations(
     bus: &BusHandle,
     trace: &TraceContext,
@@ -73,13 +77,14 @@ pub(super) fn publish_delegations(
     }
 }
 
-pub(super) fn publish_hand_started(
+pub(super) fn publish_worker_started(
     bus: &BusHandle,
     trace: &TraceContext,
     exec: &ExecutingToolsState,
     slot: usize,
+    risk_level: ToolRiskLevel,
 ) {
-    publish_started(bus, trace, exec, slot, ToolRiskLevel::Mutating);
+    publish_started(bus, trace, exec, slot, risk_level);
 }
 
 fn publish_started(
@@ -121,8 +126,7 @@ pub(super) fn publish_finished(
     ));
 }
 
-/// Spawns queued single-level read-only `Eye` (or legacy `delegate_task`) tasks up to
-/// `max_concurrent_subagents_per_step` and `max_active_runs`.
+/// Spawns queued parallel read-only calls up to `max_concurrent_subagents_per_step` and `max_active_runs`.
 pub(crate) fn advance_subagent_queue(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
@@ -130,18 +134,17 @@ pub(crate) fn advance_subagent_queue(
     if ctx.state.shutting_down {
         return;
     }
-
     while let Some(req_info) = take_next_spawn_request(ctx, parent_run_id) {
         dispatch_single_subagent_create(ctx, parent_run_id, req_info);
     }
 }
 
-/// Spawns a single serial writable `Hand` child run occupying `in_flight_normal`.
-pub(crate) fn dispatch_hand_subagent_create(
+/// Spawns a serial `worker` call (`mode = "write"` or `resume`) occupying `in_flight_normal`.
+pub(crate) fn dispatch_serial_worker_create(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
     slot_idx: usize,
-    task: String,
+    call: DelegationCall,
 ) {
     if ctx.state.shutting_down {
         return;
@@ -162,11 +165,17 @@ pub(crate) fn dispatch_hand_subagent_create(
         ctx,
         parent_run_id,
         SpawnDispatchRequest {
-            pending: PendingSubAgent { slot_idx, task },
+            pending: PendingSubAgent {
+                slot_idx,
+                task: call.task,
+                mode: call.mode,
+                resume: call.resume,
+                thinking_effort: call.thinking_effort,
+            },
             parent_session_id,
             working_directory,
             default_profile_id,
-            role: SessionRole::Hand,
+            role: SessionRole::Worker,
             trace,
         },
     );
@@ -181,43 +190,45 @@ fn take_next_spawn_request(
     if ctx.state.active_and_pending_count() >= max_active {
         return None;
     }
-
     let subagent_prof = ctx.state.config.subagent_profile.clone();
     let parent = ctx.state.runs.get_mut(parent_run_id)?;
     if parent.is_settling() {
         return None;
     }
-
     let parent_session_id = parent.session_id.clone();
     let working_directory = parent.working_directory.clone();
-    let default_profile_id = if parent.hybrid.eye.is_some() {
+    let hybrid_active = parent.hybrid.is_active();
+    let default_profile_id = if hybrid_active {
         parent.profile.profile_id.clone()
     } else {
         subagent_prof.unwrap_or_else(|| parent.profile.profile_id.clone())
     };
+    let role = if hybrid_active {
+        SessionRole::Worker
+    } else {
+        SessionRole::Standard
+    };
     let trace = parent.trace_step();
-
     let pending = {
         let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
             return None;
         };
-        let active_eyes = exec
+        let active_parallel = exec
             .active_children
             .values()
-            .filter(|t| !t.is_hand())
+            .filter(|t| t.counts_toward_parallel_limit())
             .count();
-        if active_eyes >= max_per_step {
+        if active_parallel >= max_per_step {
             return None;
         }
         exec.pending_children.pop_front()?
     };
-
     Some(SpawnDispatchRequest {
         pending,
         parent_session_id,
         working_directory,
         default_profile_id,
-        role: SessionRole::Eye,
+        role,
         trace,
     })
 }
@@ -228,6 +239,10 @@ fn dispatch_single_subagent_create(
     info: SpawnDispatchRequest,
 ) {
     let child_task_id = ctx.state.next_seq_id();
+    if let Some(resume_sid) = info.pending.resume.clone() {
+        dispatch_resume_load(ctx, parent_run_id, child_task_id, resume_sid, info);
+        return;
+    }
     let req = SessionCreate {
         title: None,
         folder_id: None,
@@ -236,7 +251,6 @@ fn dispatch_single_subagent_create(
         parent_session_id: Some(info.parent_session_id),
         parent_run_id: Some(parent_run_id.clone()),
     };
-
     let Some(parent) = ctx.state.runs.get_mut(parent_run_id) else {
         return;
     };
@@ -248,15 +262,82 @@ fn dispatch_single_subagent_create(
         ChildTaskState::Spawning {
             slot_idx: info.pending.slot_idx,
             task: info.pending.task,
+            mode: info.pending.mode,
+            resume: None,
+            thinking_effort: info.pending.thinking_effort,
             role: info.role,
             child_session_id: None,
         },
     );
     ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_add(1);
+    send_spawn_command(ctx, parent_run_id, child_task_id, info.trace, req);
+}
 
+fn dispatch_resume_load(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    child_task_id: u64,
+    resume_sid: SessionId,
+    info: SpawnDispatchRequest,
+) {
+    if let Err(reason) = ctx
+        .state
+        .locks
+        .try_acquire_pending(&resume_sid, child_task_id)
+    {
+        fail_slot_immediately(
+            ctx,
+            parent_run_id,
+            info.pending.slot_idx,
+            format!("worker session {resume_sid} cannot be resumed ({reason})"),
+        );
+        return;
+    }
+    let Some(parent) = ctx.state.runs.get_mut(parent_run_id) else {
+        ctx.state
+            .locks
+            .release_pending_if_matches(&resume_sid, child_task_id);
+        return;
+    };
+    let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
+        ctx.state
+            .locks
+            .release_pending_if_matches(&resume_sid, child_task_id);
+        return;
+    };
+    exec.active_children.insert(
+        child_task_id,
+        ChildTaskState::Spawning {
+            slot_idx: info.pending.slot_idx,
+            task: info.pending.task,
+            mode: info.pending.mode,
+            resume: Some(resume_sid.clone()),
+            thinking_effort: info.pending.thinking_effort,
+            role: info.role,
+            child_session_id: Some(resume_sid.clone()),
+        },
+    );
+    ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_add(1);
+    let req = SessionLoad {
+        session_id: resume_sid,
+        view: LoadView::Effective,
+        include_trashed: false,
+    };
+    send_spawn_command(ctx, parent_run_id, child_task_id, info.trace, req);
+}
+
+fn send_spawn_command<C>(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    child_task_id: u64,
+    trace: TraceContext,
+    req: C,
+) where
+    C: vela_protocol::Command + 'static,
+{
     match ctx
         .bus
-        .send_command(&ctx.mailbox, Envelope::new(info.trace, req))
+        .send_command(&ctx.mailbox, Envelope::new(trace, req))
     {
         Ok(msg_id) => ctx.state.track_reply(
             msg_id,
@@ -269,7 +350,7 @@ fn dispatch_single_subagent_create(
             ctx,
             parent_run_id,
             child_task_id,
-            format!("bus error creating sub-session: {bus_err}"),
+            format!("bus error spawning worker: {bus_err}"),
         ),
     }
 }
@@ -286,7 +367,6 @@ fn handle_session_create_reply(
     else {
         return;
     };
-
     let meta = match flatten_reply(payload) {
         Ok(m) => m,
         Err(err) => {
@@ -294,25 +374,60 @@ fn handle_session_create_reply(
             return;
         }
     };
+    advance_after_session_ready(ctx, &parent_run_id, child_task_id, meta.session_id);
+}
 
+pub(super) fn handle_child_session_load_reply(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    child_task_id: u64,
+    payload: Result<Result<SessionLoadResult, SystemError>, BusError>,
+) {
+    let loaded = match flatten_reply(payload) {
+        Ok(res) => res,
+        Err(err) => {
+            fail_spawning_child(ctx, parent_run_id, child_task_id, err.to_string());
+            return;
+        }
+    };
+    let ownership_ok = ctx.state.runs.get(parent_run_id).is_some_and(|parent| {
+        loaded.meta.parent_session_id.as_ref() == Some(&parent.session_id)
+            && loaded.meta.root_session_id == parent.root_session_id
+    });
+    if !ownership_ok {
+        fail_spawning_child(
+            ctx,
+            parent_run_id,
+            child_task_id,
+            format!(
+                "agent_id `{}` does not belong to this session",
+                loaded.meta.session_id
+            ),
+        );
+        return;
+    }
+    advance_after_session_ready(ctx, parent_run_id, child_task_id, loaded.meta.session_id);
+}
+
+fn advance_after_session_ready(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    child_task_id: u64,
+    session_id: SessionId,
+) {
     let Some(next_step) =
-        record_child_session_and_check_profile(ctx, &parent_run_id, child_task_id, meta.session_id)
+        record_child_session_and_check_profile(ctx, parent_run_id, child_task_id, session_id)
     else {
         return;
     };
-
     match next_step {
         ChildProfileStep::FetchProfile(profile_id, trace) => {
-            request_subagent_profile(ctx, &parent_run_id, child_task_id, profile_id, trace);
+            request_subagent_profile(ctx, parent_run_id, child_task_id, profile_id, trace);
         }
         ChildProfileStep::UseParentProfile => {
-            if let Some(base_profile) = ctx
-                .state
-                .runs
-                .get(&parent_run_id)
-                .map(|r| r.profile.clone())
+            if let Some(base_profile) = ctx.state.runs.get(parent_run_id).map(|r| r.profile.clone())
             {
-                launch_child_run(ctx, &parent_run_id, child_task_id, &base_profile);
+                launch_child_run(ctx, parent_run_id, child_task_id, &base_profile);
             } else {
                 ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
             }
@@ -324,7 +439,7 @@ fn record_child_session_and_check_profile(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
     child_task_id: u64,
-    session_id: vela_protocol::SessionId,
+    session_id: SessionId,
 ) -> Option<ChildProfileStep> {
     let Some(parent) = ctx.state.runs.get_mut(parent_run_id) else {
         ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
@@ -335,12 +450,11 @@ fn record_child_session_and_check_profile(
             ctx,
             parent_run_id,
             child_task_id,
-            "parent run cancelled during sub-session creation".to_owned(),
+            "parent run cancelled during worker setup".to_owned(),
         );
         return None;
     }
     let trace = parent.trace_step();
-    let has_hybrid_eye = parent.hybrid.eye.is_some();
     let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
         ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
         return None;
@@ -356,13 +470,16 @@ fn record_child_session_and_check_profile(
     };
     let role = *role;
     *child_session_id = Some(session_id);
-    if role == SessionRole::Hand || has_hybrid_eye {
+    if role == SessionRole::Worker {
         return Some(ChildProfileStep::UseParentProfile);
     }
-    match ctx.state.config.subagent_profile.clone() {
-        Some(pid) => Some(ChildProfileStep::FetchProfile(pid, trace)),
-        None => Some(ChildProfileStep::UseParentProfile),
-    }
+    let profile_id = ctx
+        .state
+        .config
+        .subagent_profile
+        .clone()
+        .unwrap_or_else(|| parent.profile.profile_id.clone());
+    Some(ChildProfileStep::FetchProfile(profile_id, trace))
 }
 
 fn request_subagent_profile(
@@ -375,24 +492,7 @@ fn request_subagent_profile(
     let req = ConfigGetProfile {
         profile_id: Some(profile_id),
     };
-    match ctx
-        .bus
-        .send_command(&ctx.mailbox, Envelope::new(trace, req))
-    {
-        Ok(msg_id) => ctx.state.track_reply(
-            msg_id,
-            ReplyTargetRoute::SubAgentSpawn {
-                parent_run_id: parent_run_id.clone(),
-                child_task_id,
-            },
-        ),
-        Err(bus_err) => fail_spawning_child(
-            ctx,
-            parent_run_id,
-            child_task_id,
-            format!("bus error loading subagent profile: {bus_err}"),
-        ),
-    }
+    send_spawn_command(ctx, parent_run_id, child_task_id, trace, req);
 }
 
 pub(crate) fn handle_subagent_profile_reply(
@@ -418,12 +518,11 @@ fn launch_child_run(
     else {
         return;
     };
-
     let child_run_id = child_run.run_id.clone();
     let child_sid = child_run.session_id.clone();
     let root_sid = child_run.root_session_id.clone();
     let profile_id = child_run.profile.profile_id.clone();
-    let role = child_run.role;
+    let allow_write = child_run.allow_write;
     let child_trace = child_run.trace_run();
 
     ctx.state.runs.insert(child_run);
@@ -434,8 +533,8 @@ fn launch_child_run(
         parent_run_id = %parent_run_id,
         child_run_id = %child_run_id,
         child_session_id = %child_sid,
-        ?role,
-        "launched single-level sub-agent run"
+        allow_write,
+        "launched single-level worker/sub-agent run"
     );
 
     ctx.bus.publish_event(&Envelope::new(
@@ -452,11 +551,26 @@ fn launch_child_run(
     step::send_append_user_message(ctx, &child_run_id, input);
 }
 
-fn resolve_child_profile(
+struct ChildLaunch {
+    slot_idx: usize,
+    task: String,
+    mode: WorkerMode,
+    thinking_effort: Option<ThinkingEffort>,
     role: SessionRole,
+    child_session_id: SessionId,
+}
+
+impl ChildLaunch {
+    fn allow_write(&self) -> bool {
+        self.role == SessionRole::Worker && matches!(self.mode, WorkerMode::Write)
+    }
+}
+
+fn resolve_child_profile(
     parent: &RunState,
     has_subagent_profile: bool,
     base_child_profile: &ProfileSnapshot,
+    launch: &ChildLaunch,
 ) -> Result<
     (
         ProfileSnapshot,
@@ -465,48 +579,39 @@ fn resolve_child_profile(
     ),
     String,
 > {
-    match role {
-        SessionRole::Hand => {
-            let route = parent
-                .hybrid
-                .hand
-                .as_ref()
-                .ok_or_else(|| "hybrid hand model is no longer available".to_owned())?;
-            Ok((
-                synthesize_hand_profile(&parent.profile, route),
-                parent.policy_mode,
-                None,
-            ))
-        }
-        _ if parent.hybrid.eye.is_some() => {
-            let route = parent
-                .hybrid
-                .eye
-                .as_ref()
-                .ok_or_else(|| "hybrid eye model is no longer available".to_owned())?;
-            Ok((
-                synthesize_eye_profile(&parent.profile, route),
-                parent.policy_mode,
-                None,
-            ))
-        }
-        _ => {
-            let limit = has_subagent_profile.then_some(base_child_profile.policy_mode);
-            let mode = limit.map_or(parent.policy_mode, |l| parent.policy_mode.strictest(l));
-            Ok((
-                synthesize_restricted_subagent_profile(&parent.profile, base_child_profile),
-                mode,
-                limit,
-            ))
-        }
+    if launch.role == SessionRole::Worker {
+        let route = parent
+            .hybrid
+            .worker
+            .as_ref()
+            .ok_or_else(|| "hybrid worker model is no longer available".to_owned())?;
+        Ok((
+            synthesize_worker_profile(
+                &parent.profile,
+                route,
+                launch.allow_write(),
+                launch.thinking_effort,
+            ),
+            parent.policy_mode,
+            None,
+        ))
+    } else {
+        let limit = has_subagent_profile.then_some(base_child_profile.policy_mode);
+        let mode = limit.map_or(parent.policy_mode, |l| parent.policy_mode.strictest(l));
+        Ok((
+            synthesize_restricted_subagent_profile(&parent.profile, base_child_profile),
+            mode,
+            limit,
+        ))
     }
 }
 
 struct ChildSpec {
-    child_session_id: vela_protocol::SessionId,
+    child_session_id: SessionId,
     slot_idx: usize,
     task: String,
     role: SessionRole,
+    allow_write: bool,
     profile: ProfileSnapshot,
     policy_mode: vela_protocol::PolicyMode,
     policy_mode_limit: Option<vela_protocol::PolicyMode>,
@@ -528,6 +633,7 @@ fn build_child_run_state(
         parent_run_id: Some(parent.run_id.clone()),
         parent_link: Some((parent.run_id.clone(), spec.slot_idx)),
         role: spec.role,
+        allow_write: spec.allow_write,
         hybrid: HybridSnapshot::default(),
         profile: spec.profile,
         policy_mode: spec.policy_mode,
@@ -555,20 +661,18 @@ fn build_child_run_state(
     (run, input)
 }
 
-fn build_and_register_child_run(
+fn take_spawning_child(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
     child_task_id: u64,
-    base_child_profile: &ProfileSnapshot,
-) -> Option<(RunState, ConversationMessage, ToolCallId)> {
-    let has_subagent_profile = ctx.state.config.subagent_profile.is_some();
+) -> Option<ChildLaunch> {
     let parent = ctx.state.runs.get(parent_run_id)?;
     if parent.is_settling() || ctx.state.shutting_down {
         fail_spawning_child(
             ctx,
             parent_run_id,
             child_task_id,
-            "parent run cancelled before sub-agent launch".to_owned(),
+            "parent run cancelled before worker launch".to_owned(),
         );
         return None;
     }
@@ -579,15 +683,38 @@ fn build_and_register_child_run(
     let Some(ChildTaskState::Spawning {
         slot_idx,
         task,
+        mode,
+        thinking_effort,
         role,
-        child_session_id: Some(child_sid),
+        child_session_id: Some(child_session_id),
+        ..
     }) = exec.active_children.get(&child_task_id).cloned()
     else {
         ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
         return None;
     };
+    Some(ChildLaunch {
+        slot_idx,
+        task,
+        mode,
+        thinking_effort,
+        role,
+        child_session_id,
+    })
+}
+
+fn build_and_register_child_run(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    child_task_id: u64,
+    base_child_profile: &ProfileSnapshot,
+) -> Option<(RunState, ConversationMessage, ToolCallId)> {
+    let has_subagent_profile = ctx.state.config.subagent_profile.is_some();
+    let launch = take_spawning_child(ctx, parent_run_id, child_task_id)?;
+    let parent = ctx.state.runs.get(parent_run_id)?;
+    let allow_write = launch.allow_write();
     let (profile, policy_mode, policy_mode_limit) =
-        match resolve_child_profile(role, parent, has_subagent_profile, base_child_profile) {
+        match resolve_child_profile(parent, has_subagent_profile, base_child_profile, &launch) {
             Ok(resolved) => resolved,
             Err(err) => {
                 fail_spawning_child(ctx, parent_run_id, child_task_id, err);
@@ -596,6 +723,9 @@ fn build_and_register_child_run(
         };
     let root_sid = parent.root_session_id.clone();
     let parent_sid = parent.session_id.clone();
+    let child_sid = launch.child_session_id;
+    let slot_idx = launch.slot_idx;
+    let mode = launch.mode;
     let salt = ctx.state.version_salts.for_session(&root_sid);
     let child_run_id = allocate_run_id();
     let (child_run, input) = build_child_run_state(
@@ -604,8 +734,9 @@ fn build_and_register_child_run(
         ChildSpec {
             child_session_id: child_sid.clone(),
             slot_idx,
-            task,
-            role,
+            task: launch.task,
+            role: launch.role,
+            allow_write,
             profile,
             policy_mode,
             policy_mode_limit,
@@ -619,8 +750,13 @@ fn build_and_register_child_run(
         return None;
     };
     let parent_tool_call_id = exec.assistant_msg.tool_calls[slot_idx].id.clone();
-    exec.active_children
-        .insert(child_task_id, ChildTaskState::Running { role });
+    exec.active_children.insert(
+        child_task_id,
+        ChildTaskState::Running {
+            mode,
+            child_session_id: child_sid.clone(),
+        },
+    );
     exec.active_child_runs
         .insert(child_run_id.clone(), child_task_id);
     ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
@@ -646,7 +782,12 @@ pub(crate) fn on_child_run_settled(
         let Some(task_id) = exec.active_child_runs.remove(&info.child_run_id) else {
             return;
         };
-        exec.active_children.remove(&task_id);
+        let agent_id = match exec.active_children.remove(&task_id) {
+            Some(ChildTaskState::Running {
+                child_session_id, ..
+            }) => Some(child_session_id),
+            _ => None,
+        };
         let limit = if exec.in_flight_normal == Some(info.slot_idx) {
             exec.in_flight_normal = None;
             exec.in_flight_limit
@@ -654,7 +795,8 @@ pub(crate) fn on_child_run_settled(
             exec.slot_limit
         };
         let call = &exec.assistant_msg.tool_calls[info.slot_idx];
-        let result = build_child_completion_result(call, info.outcome, info.final_text);
+        let result =
+            build_child_completion_result(call, info.outcome, info.final_text, agent_id.as_ref());
         exec.record_result(info.slot_idx, result, limit);
         publish_finished(&ctx.bus, &trace, exec, info.slot_idx);
     }
@@ -668,7 +810,6 @@ pub(crate) fn on_child_run_settled(
         settlement::try_settle_executing_cancel(ctx, &info.parent_run_id);
         return;
     }
-
     tool_exec::advance_normal_tools(ctx, &info.parent_run_id);
     advance_subagent_queue(ctx, &info.parent_run_id);
     tool_exec::maybe_commit_executing_step(ctx, &info.parent_run_id);
@@ -692,28 +833,35 @@ pub(crate) fn cancel_executing_children(
         .drain(..)
         .map(|item| item.slot_idx)
         .collect();
+    let mut released_locks = Vec::new();
     let active = exec.active_children.len();
-    exec.active_children.retain(|_, task| match task {
-        ChildTaskState::Spawning { slot_idx, .. } => {
+    exec.active_children.retain(|task_id, task| match task {
+        ChildTaskState::Spawning {
+            slot_idx, resume, ..
+        } => {
             if exec.in_flight_normal == Some(*slot_idx) {
                 exec.in_flight_normal = None;
+            }
+            if let Some(sid) = resume {
+                released_locks.push((sid.clone(), *task_id));
             }
             unstarted.push(*slot_idx);
             false
         }
         ChildTaskState::Running { .. } => true,
     });
+    for (sid, task_id) in released_locks {
+        ctx.state.locks.release_pending_if_matches(&sid, task_id);
+    }
     let spawning = active - exec.active_children.len();
     if spawning > 0 {
         ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(spawning);
-        // Late SessionCreate/ConfigGetProfile replies must not release a second slot.
         ctx.state.correlation_routes.retain(|_, route| {
             !matches!(route, ReplyTargetRoute::SubAgentSpawn { parent_run_id: id, .. } if id == parent_run_id)
         });
     }
     for slot_idx in unstarted {
         let call = &exec.assistant_msg.tool_calls[slot_idx];
-        let limit = exec.slot_limit;
         let result = build_child_completion_result(
             call,
             &RunOutcome::Cancelled {
@@ -721,8 +869,9 @@ pub(crate) fn cancel_executing_children(
                 total_steps: 0,
             },
             None,
+            None,
         );
-        exec.record_result(slot_idx, result, limit);
+        exec.record_result(slot_idx, result, exec.slot_limit);
         publish_finished(&ctx.bus, &trace, exec, slot_idx);
     }
     let running_children = exec.active_child_runs.keys().cloned().collect::<Vec<_>>();
@@ -734,6 +883,40 @@ pub(crate) fn cancel_executing_children(
             TerminalIntent::Cancelled { reason },
         );
     }
+}
+
+fn fail_slot_immediately(
+    ctx: &mut ModuleContext<OrchestratorServiceState>,
+    parent_run_id: &RunId,
+    slot_idx: usize,
+    message: String,
+) {
+    {
+        let Some(parent) = ctx.state.runs.get_mut(parent_run_id) else {
+            return;
+        };
+        let trace = parent.trace_step();
+        let StepPhase::ExecutingTools(exec) = &mut parent.phase else {
+            return;
+        };
+        let limit = if exec.in_flight_normal == Some(slot_idx) {
+            exec.in_flight_normal = None;
+            exec.in_flight_limit
+        } else {
+            exec.slot_limit
+        };
+        let call = &exec.assistant_msg.tool_calls[slot_idx];
+        let result = ToolResult::from_error(
+            call.id.clone(),
+            call.name.clone(),
+            ModelFacingError::sub_agent_failed(message, false),
+        );
+        exec.record_result(slot_idx, result, limit);
+        publish_finished(&ctx.bus, &trace, exec, slot_idx);
+    }
+    tool_exec::advance_normal_tools(ctx, parent_run_id);
+    advance_subagent_queue(ctx, parent_run_id);
+    tool_exec::maybe_commit_executing_step(ctx, parent_run_id);
 }
 
 fn fail_spawning_child(
@@ -752,9 +935,15 @@ fn fail_spawning_child(
             ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
             return;
         };
-        if let Some(ChildTaskState::Spawning { slot_idx, .. }) =
-            exec.active_children.remove(&child_task_id)
+        if let Some(ChildTaskState::Spawning {
+            slot_idx, resume, ..
+        }) = exec.active_children.remove(&child_task_id)
         {
+            if let Some(sid) = resume {
+                ctx.state
+                    .locks
+                    .release_pending_if_matches(&sid, child_task_id);
+            }
             ctx.state.spawning_subagents = ctx.state.spawning_subagents.saturating_sub(1);
             let limit = if exec.in_flight_normal == Some(slot_idx) {
                 exec.in_flight_normal = None;
@@ -772,7 +961,6 @@ fn fail_spawning_child(
             publish_finished(&ctx.bus, &trace, exec, slot_idx);
         }
     }
-
     if ctx
         .state
         .runs

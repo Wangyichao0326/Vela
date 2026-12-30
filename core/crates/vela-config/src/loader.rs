@@ -125,9 +125,8 @@ log_level = \"info\"
 # mode = \"tool\" # tool | hosted | off
 
 # [hybrid]
-# brain = \"deepseek/deepseek-chat\"
-# eye = \"deepseek/deepseek-chat\"
-# hand = \"deepseek/deepseek-chat\"
+# manager = \"deepseek/deepseek-chat\"
+# worker = \"deepseek/deepseek-chat\"
 ";
 
 /// Stateless 4-layer configuration loader and validator.
@@ -650,7 +649,7 @@ fn apply_cli_overrides(merged: &mut MergedConfig, overrides: &ConfigOverrides) {
     }
     if let Some(ref model) = overrides.default_model {
         merged.core.default_model = Some(model.clone());
-        merged.brain_overridden = true;
+        merged.manager_overridden = true;
     }
     if let Some(ref log_level) = overrides.log_level {
         merged.core.log_level.clone_from(log_level);

@@ -52,6 +52,10 @@ pub(in crate::state::handler) fn handle_core_event(
                 | VelaEventKind::RunCancelled(_)
         )
     {
+        if let VelaEventKind::ModelRequestFinished(e) = &evt.kind {
+            ws.record_child_model_request(evt.trace.parent_run_id.as_ref(), e);
+            return false;
+        }
         return update_child_progress(ws, &evt.trace, evt.kind);
     }
 

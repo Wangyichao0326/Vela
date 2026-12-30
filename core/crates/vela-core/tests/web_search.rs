@@ -324,7 +324,7 @@ fn assemble_for_allowlist(
             last_usage_seq: None,
             is_final_step: false,
             role: vela_protocol::SessionRole::Standard,
-            has_hand: false,
+            allow_write: false,
             cancellation: CancellationToken::new(),
         },
     )??)
@@ -472,7 +472,7 @@ fn default_tool_mode_exposes_search_only_for_capable_session_models() -> Result 
                 last_usage_seq: None,
                 is_final_step: false,
                 role: vela_protocol::SessionRole::Standard,
-                has_hand: false,
+                allow_write: false,
                 cancellation: CancellationToken::new(),
             },
         )??)

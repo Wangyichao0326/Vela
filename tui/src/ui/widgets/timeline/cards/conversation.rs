@@ -195,10 +195,23 @@ fn collect_run_metric_extras(
             &[("tps", &formatted)],
         ));
     }
-    if let Some(cost_micros) = metrics.llm.cost_micros {
+    if let Some(child_cost) = metrics.llm.child_cost_micros {
+        let main_cost = metrics.llm.cost_micros.unwrap_or(0);
+        let total = format_usd(
+            main_cost.saturating_add(child_cost),
+            metrics.llm.cost_partial || metrics.llm.child_cost_partial,
+        );
+        let main = format_usd(main_cost, metrics.llm.cost_partial);
+        let child = format_usd(child_cost, metrics.llm.child_cost_partial);
+        segments.push(i18n::format(
+            language,
+            "timeline-run-cost-split",
+            &[("total", &total), ("main", &main), ("child", &child)],
+        ));
+    } else if let Some(cost_micros) = metrics.llm.cost_micros {
         segments.push(Cow::Owned(format_usd(
             cost_micros,
-            metrics.llm.cost_partial,
+            metrics.llm.cost_partial || metrics.llm.child_cost_partial,
         )));
     }
     let usage = &metrics.llm.usage;

@@ -266,7 +266,7 @@ pub(super) fn perform(
                         provider: model.provider.clone(),
                         model: model.model_id.clone(),
                         effort,
-                        make_default: true,
+                        make_default: false,
                     },
                     AfterSave::Thinking(model.clone()),
                     effects,

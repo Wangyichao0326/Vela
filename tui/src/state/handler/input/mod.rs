@@ -2,6 +2,7 @@
 //! `Sidebar`, `Timeline`, and `Composer`).
 
 mod composer;
+mod hybrid;
 pub(in crate::state::handler) mod model_menu;
 mod navigation;
 mod overlay;
@@ -111,7 +112,7 @@ fn handle_system(store: &mut AppStore, event: SystemEvent) {
     }
 }
 
-fn handle_global(
+pub(super) fn handle_global(
     store: &mut AppStore,
     commands: CommandRegistry,
     event: GlobalEvent,
@@ -125,7 +126,10 @@ fn handle_global(
             if store.composer.completion.is_some() {
                 store.composer.completion = None;
             } else if store.ui_view.overlay.is_some() {
-                store.ui_view.overlay = None;
+                if !hybrid::is_saving(store) {
+                    hybrid::discard_draft(store);
+                    store.ui_view.overlay = None;
+                }
             } else if store.ui_view.sidebar.open {
                 // Dismissing the open sidebar comes before interrupting the running session.
                 set_session_sidebar_open(store, false, effects);
@@ -141,6 +145,10 @@ fn handle_global(
             set_session_sidebar_open(store, open, effects);
         }
         GlobalEvent::OpenCommandPalette => {
+            if hybrid::is_saving(store) {
+                return;
+            }
+            hybrid::discard_draft(store);
             let matched_commands = commands.filter("").into_iter().map(|s| s.id).collect();
             store.ui_view.overlay = Some(ActiveOverlay::CommandPalette {
                 picker: PickerState::default(),

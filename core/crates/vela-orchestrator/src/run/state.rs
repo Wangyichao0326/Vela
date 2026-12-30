@@ -37,6 +37,7 @@ pub(crate) struct RunState {
     pub(crate) parent_run_id: Option<ParentRunId>,
     pub(crate) parent_link: Option<(RunId, usize)>,
     pub(crate) role: SessionRole,
+    pub(crate) allow_write: bool,
     pub(crate) hybrid: HybridSnapshot,
     pub(crate) profile: ProfileSnapshot,
     pub(crate) policy_mode: PolicyMode,
@@ -94,8 +95,8 @@ impl RunState {
         self.terminal_intent.is_some()
     }
 
-    pub(crate) fn has_hand(&self) -> bool {
-        self.role == SessionRole::Brain && self.hybrid.has_hand()
+    pub(crate) const fn has_worker(&self) -> bool {
+        matches!(self.role, SessionRole::Manager) && self.hybrid.is_active()
     }
 
     pub(crate) fn build_outcome(&self) -> Option<RunOutcome> {

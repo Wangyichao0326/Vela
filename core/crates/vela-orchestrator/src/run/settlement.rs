@@ -26,14 +26,24 @@ pub(crate) fn build_child_completion_result(
     call: &ToolCall,
     outcome: &RunOutcome,
     final_text: Option<&str>,
+    agent_id: Option<&vela_protocol::SessionId>,
 ) -> ToolResult {
     match outcome {
-        RunOutcome::Completed { .. } => ToolResult::success(
-            call.id.clone(),
-            call.name.clone(),
-            final_text.unwrap_or_default(),
-            None,
-        ),
+        RunOutcome::Completed { .. } => {
+            let body = final_text.unwrap_or_default();
+            let content = if call.name == vela_protocol::contracts::tool::WORKER_TOOL
+                && let Some(id) = agent_id
+            {
+                if body.is_empty() {
+                    format!("[agent_id={id}]")
+                } else {
+                    format!("[agent_id={id}]\n{body}")
+                }
+            } else {
+                body.to_owned()
+            };
+            ToolResult::success(call.id.clone(), call.name.clone(), content, None)
+        }
         RunOutcome::Failed { error, .. } => ToolResult::from_error(
             call.id.clone(),
             call.name.clone(),

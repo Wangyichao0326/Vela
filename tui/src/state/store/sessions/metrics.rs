@@ -29,6 +29,10 @@ pub struct LlmRunStats {
     pub cost_micros: Option<u64>,
     /// `true` when at least one successful request lacked pricing metadata.
     pub cost_partial: bool,
+    /// Estimated total cost in micro-USD across child (`worker`) model requests.
+    pub child_cost_micros: Option<u64>,
+    /// `true` when at least one successful child request lacked pricing metadata.
+    pub child_cost_partial: bool,
 }
 
 impl LlmRunStats {
@@ -61,6 +65,19 @@ impl LlmRunStats {
         if tokens > 0 && step_tps_ms > 0 {
             self.tps_tokens = self.tps_tokens.saturating_add(tokens);
             self.tps_duration_ms = self.tps_duration_ms.saturating_add(step_tps_ms);
+        }
+    }
+
+    /// Records only cost metadata from a completed child-run model request without
+    /// affecting root-run timing, throughput, token usage, or context occupancy.
+    pub fn record_child_request(&mut self, event: &ModelRequestFinished) {
+        if !event.success {
+            return;
+        }
+        if let Some(cost) = event.cost_micros {
+            self.child_cost_micros = Some(self.child_cost_micros.unwrap_or(0).saturating_add(cost));
+        } else if event.usage.is_some() {
+            self.child_cost_partial = true;
         }
     }
 
@@ -215,6 +232,32 @@ mod tests {
         non_stream.record_request(&finished_request(50, 1000, None, None));
         assert_eq!(non_stream.tps_duration_ms, 1000);
         assert_eq!(non_stream.tps().map(|v| (v * 10.0).round()), Some(500.0));
+    }
+
+    #[test]
+    fn child_request_tracks_only_cost_without_polluting_root_metrics() {
+        let mut stats = LlmRunStats::default();
+        let mut root = finished_request(100, 1000, Some(200), Some(800));
+        root.cost_micros = Some(1000);
+        stats.record_request(&root);
+
+        let mut child = finished_request(500, 5000, Some(900), Some(4100));
+        child.cost_micros = Some(400);
+        stats.record_child_request(&child);
+
+        assert_eq!(stats.first_ttft_ms, Some(200));
+        assert_eq!(stats.request_duration_ms, 1000);
+        assert_eq!(stats.tps_tokens, 100);
+        assert_eq!(stats.tps_duration_ms, 800);
+        assert_eq!(stats.cost_micros, Some(1000));
+        assert!(!stats.cost_partial);
+        assert_eq!(stats.child_cost_micros, Some(400));
+        assert!(!stats.child_cost_partial);
+
+        // Unpriced successful child request marks child cost partial only.
+        stats.record_child_request(&finished_request(50, 200, None, None));
+        assert!(!stats.cost_partial);
+        assert!(stats.child_cost_partial);
     }
 
     #[test]

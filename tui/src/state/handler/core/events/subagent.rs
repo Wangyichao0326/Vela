@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use vela_core::VelaEventKind;
+use vela_protocol::contracts::tool::is_delegate_tool;
 use vela_protocol::{RunId, SessionId, TraceContext};
 
 use crate::state::handler::sync_active_approval_prompt;
@@ -51,7 +52,7 @@ pub(super) fn update_child_progress(
             continue;
         };
         if run_id != parent
-            || tool_name != "delegate_task"
+            || !is_delegate_tool(tool_name)
             || step_index.is_some_and(|idx| idx != *card_step_index)
         {
             continue;

@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
+use vela_protocol::contracts::tool::{WORKER_TOOL, is_delegate_tool};
 
 use crate::config::UiLanguage;
 use crate::i18n;
@@ -122,7 +123,7 @@ fn running_label<'a>(
     let Some(progress) = child else {
         return i18n::text(
             language,
-            if tool_name == "delegate_task" {
+            if is_delegate_tool(tool_name) {
                 "timeline-delegate-waiting"
             } else {
                 "timeline-running"
@@ -155,7 +156,11 @@ fn tool_status(
 ) -> (Color, String) {
     match status {
         ToolCardStatus::Running { child, .. } => (
-            palette.accent_primary,
+            if tool_name == WORKER_TOOL {
+                palette.accent_approval
+            } else {
+                palette.accent_primary
+            },
             running_label(language, tool_name, child.as_ref()).into_owned(),
         ),
         ToolCardStatus::Finished {
@@ -241,14 +246,19 @@ pub(super) fn render_header(
         link.bytes = offset + link.bytes.start..offset + end;
         Some(link)
     });
+    let title_color = if tool_name == WORKER_TOOL {
+        palette.accent_approval
+    } else if is_delegate_tool(tool_name) {
+        palette.accent_primary
+    } else {
+        palette.fg_primary
+    };
     let mut used_w = 4 + title.width() + suffix.width() + disclosure_width;
     let mut header_spans = vec![
         Span::styled("  ● ", Style::new().fg(dot_color)),
         Span::styled(
             title,
-            Style::new()
-                .fg(palette.fg_primary)
-                .add_modifier(Modifier::BOLD),
+            Style::new().fg(title_color).add_modifier(Modifier::BOLD),
         ),
     ];
     if !short_args.is_empty() {

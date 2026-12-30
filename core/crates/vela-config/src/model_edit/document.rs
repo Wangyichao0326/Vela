@@ -4,7 +4,7 @@ use serde::Serialize;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 use vela_protocol::PolicyMode;
 use vela_protocol::contracts::config::{
-    ConfigReloadError, CustomModel, DelegateRole, ModelConfigEdit, ModelPresets, ModelSpec,
+    ConfigReloadError, CustomModel, DelegateRoleChange, ModelConfigEdit, ModelPresets, ModelSpec,
     ProtocolDialect, ProviderCredential, ProviderProtocols,
 };
 
@@ -129,17 +129,33 @@ pub(super) fn edit_document(
             }
             Ok(())
         }
-        ModelConfigEdit::SetDelegateRole { role, route } => {
-            set_delegate_role(docs, state, *role, route.as_ref())
+        ModelConfigEdit::SetHybridRoles { manager, worker } => {
+            edit_hybrid_roles(docs, state, manager.as_ref(), worker)
         }
     }
 }
 
-fn set_delegate_role(
+fn edit_hybrid_roles(
     docs: &mut Documents,
     state: &ConfigState,
-    role: DelegateRole,
-    route: Option<&(String, String)>,
+    manager: Option<&(String, String)>,
+    worker: &DelegateRoleChange,
+) -> Result<(), ConfigReloadError> {
+    if let Some((provider, model)) = manager {
+        set_default_model(docs, state, provider, model)?;
+    }
+    let route = match worker {
+        DelegateRoleChange::Unchanged => return Ok(()),
+        DelegateRoleChange::Clear => None,
+        DelegateRoleChange::Assign { provider, model } => Some((provider.as_str(), model.as_str())),
+    };
+    set_worker_role(docs, state, route)
+}
+
+fn set_worker_role(
+    docs: &mut Documents,
+    state: &ConfigState,
+    route: Option<(&str, &str)>,
 ) -> Result<(), ConfigReloadError> {
     let encoded = if let Some((provider, model)) = route {
         let spec = find_model(state, provider, model)?;
@@ -153,18 +169,12 @@ fn set_delegate_role(
     } else {
         None
     };
-    let (baseline, saved_baseline, saved_override) = match role {
-        DelegateRole::Eye => (
-            docs.configured_hybrid.as_ref().and_then(|h| h.eye.clone()),
-            &mut docs.saved.hybrid.configured_eye,
-            &mut docs.saved.hybrid.eye,
-        ),
-        DelegateRole::Hand => (
-            docs.configured_hybrid.as_ref().and_then(|h| h.hand.clone()),
-            &mut docs.saved.hybrid.configured_hand,
-            &mut docs.saved.hybrid.hand,
-        ),
-    };
+    let baseline = docs
+        .configured_hybrid
+        .as_ref()
+        .and_then(|h| h.worker.clone());
+    let saved_baseline = &mut docs.saved.hybrid.configured_worker;
+    let saved_override = &mut docs.saved.hybrid.worker;
     match encoded {
         Some(val) if baseline.as_deref() == Some(val.as_str()) => {
             // The `core.toml` baseline already routes there; drop any stale override instead of
@@ -690,11 +700,7 @@ fn rebind_hybrid(docs: &mut Documents, provider: &str, replacement: Option<(&str
         .and_then(toml_edit::Item::as_table_like_mut)
         && let Some(base) = docs.configured_hybrid.as_mut()
     {
-        for (key, slot) in [
-            ("brain", &mut base.brain),
-            ("eye", &mut base.eye),
-            ("hand", &mut base.hand),
-        ] {
+        for (key, slot) in [("manager", &mut base.manager), ("worker", &mut base.worker)] {
             if slot.as_deref().is_some_and(matches_provider) {
                 if let Some(route) = &next_route {
                     table.insert(key, value(route.as_str()));
@@ -707,39 +713,32 @@ fn rebind_hybrid(docs: &mut Documents, provider: &str, replacement: Option<(&str
         }
     }
     if let Some(choice) = &mut docs.saved.selection {
-        choice.configured_brain = docs
+        choice.configured_manager = docs
             .configured_hybrid
             .as_ref()
-            .and_then(|h| h.brain.clone());
+            .and_then(|h| h.manager.clone());
     }
-    for (baseline, saved_baseline, saved_override) in [
-        (
-            docs.configured_hybrid.as_ref().and_then(|h| h.eye.clone()),
-            &mut docs.saved.hybrid.configured_eye,
-            &mut docs.saved.hybrid.eye,
-        ),
-        (
-            docs.configured_hybrid.as_ref().and_then(|h| h.hand.clone()),
-            &mut docs.saved.hybrid.configured_hand,
-            &mut docs.saved.hybrid.hand,
-        ),
-    ] {
-        if saved_override
-            .as_deref()
-            .is_some_and(|r| !r.is_empty() && matches_provider(r))
-        {
-            if let Some(route) = &next_route {
-                *saved_baseline = baseline;
-                *saved_override = Some(route.clone());
-            } else {
-                *saved_baseline = None;
-                *saved_override = None;
-            }
-        } else if saved_baseline.is_some() {
-            if baseline.is_none() && saved_override.as_deref() == Some("") {
-                *saved_override = None;
-            }
+    let baseline = docs
+        .configured_hybrid
+        .as_ref()
+        .and_then(|h| h.worker.clone());
+    let saved_baseline = &mut docs.saved.hybrid.configured_worker;
+    let saved_override = &mut docs.saved.hybrid.worker;
+    if saved_override
+        .as_deref()
+        .is_some_and(|r| !r.is_empty() && matches_provider(r))
+    {
+        if let Some(route) = &next_route {
             *saved_baseline = baseline;
+            *saved_override = Some(route.clone());
+        } else {
+            *saved_baseline = None;
+            *saved_override = None;
         }
+    } else if saved_baseline.is_some() {
+        if baseline.is_none() && saved_override.as_deref() == Some("") {
+            *saved_override = None;
+        }
+        *saved_baseline = baseline;
     }
 }

@@ -45,9 +45,9 @@ pub struct PromptKey {
     /// Session orchestration role (defaults to `Standard` for older persisted sessions).
     #[serde(default)]
     pub role: SessionRole,
-    /// Whether hybrid mode exposes `delegate_hand` alongside `delegate_eye`.
+    /// Whether a `Worker` sub-session runs with write access (`mode = "write"`).
     #[serde(default)]
-    pub has_hand: bool,
+    pub allow_write: bool,
     /// Whether native functions are supported.
     pub tool_calling: bool,
     /// Whether the selected provider can search.
@@ -185,8 +185,8 @@ pub struct ContextAssemble {
     pub is_final_step: bool,
     /// Session role controlling tool exposure, description hints, and system prompt guidance.
     pub role: SessionRole,
-    /// Whether hybrid mode exposes `delegate_hand` in this session (meaningful for `Brain`).
-    pub has_hand: bool,
+    /// Whether a `Worker` run executes with write access (`mode = "write"`).
+    pub allow_write: bool,
     /// Cooperative cancellation token bound to the run.
     pub cancellation: CancellationToken,
 }

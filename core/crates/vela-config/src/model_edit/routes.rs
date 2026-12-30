@@ -105,6 +105,10 @@ pub(super) fn verify_routes(
             model,
             make_default: true,
             ..
+        }
+        | ModelConfigEdit::SetHybridRoles {
+            manager: Some((provider, model)),
+            ..
         } => Some((provider.as_str(), model.as_str())),
         _ => None,
     };

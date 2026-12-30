@@ -4,12 +4,13 @@ use std::borrow::Cow;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 use vela_protocol::contracts::model::ModelDescriptor;
 
 use crate::i18n;
+use crate::state::store::config::ModelRoles;
 use crate::state::store::model_menu::{ModelEffort, model_effort, supports_effort};
 use crate::state::store::{ConfigSlice, PickerState};
 use crate::ui::theme::ThemePalette;
@@ -63,8 +64,8 @@ impl<'a> ModelPanel<'a> {
         );
         let shown = self.paint_list(buf, body, palette);
         if footer < area.bottom() {
-            let hint = i18n::text(lang, self.hint());
-            paint_model_text(buf, inner, footer, &hint, palette.text_muted());
+            let (hint, style) = self.footer_hint(lang, palette);
+            paint_model_text(buf, inner, footer, &hint, style);
             if shown < self.models.len() {
                 let position = format!("{}/{}", self.selected + 1, self.models.len());
                 let row = Rect::new(inner.x, footer, inner.width, 1);
@@ -74,15 +75,61 @@ impl<'a> ModelPanel<'a> {
         cursor
     }
 
+    fn footer_hint(
+        &self,
+        lang: crate::config::UiLanguage,
+        palette: &ThemePalette,
+    ) -> (String, Style) {
+        if let Some(draft) = self.config.hybrid_draft.as_ref() {
+            if let Some(err) = draft.error.as_ref() {
+                return (
+                    err.display(lang).into_owned(),
+                    Style::new().fg(palette.accent_error),
+                );
+            }
+            if draft.pending_id.is_some() {
+                return (
+                    i18n::text(lang, "model-saving").into_owned(),
+                    palette.text_muted(),
+                );
+            }
+            if draft.is_dirty() {
+                let key = if self.query.is_empty() {
+                    "model-picker-draft-help"
+                } else {
+                    "model-picker-draft-filter-help"
+                };
+                return (
+                    i18n::text(lang, key).into_owned(),
+                    Style::new().fg(palette.accent_primary),
+                );
+            }
+        }
+        (
+            i18n::text(lang, self.hint()).into_owned(),
+            palette.text_muted(),
+        )
+    }
+
     fn hint(&self) -> &'static str {
         if self.config.models.is_empty() && self.query.trim().is_empty() {
-            "model-picker-empty-help"
-        } else if self.models.is_empty() {
-            "model-picker-close-help"
-        } else if supports_effort(self.models[self.selected]) {
-            "model-picker-effort-help"
-        } else {
+            return "model-picker-empty-help";
+        }
+        if self.models.is_empty() {
+            return "model-picker-close-help";
+        }
+        let selected = self.models[self.selected];
+        let filtering = !self.query.is_empty();
+        if filtering {
+            if supports_effort(selected) {
+                "model-picker-filter-effort-help"
+            } else {
+                "model-picker-filter-help"
+            }
+        } else if self.config.model_roles(selected).is_worker_only() || !supports_effort(selected) {
             "model-picker-help"
+        } else {
+            "model-picker-effort-help"
         }
     }
 
@@ -165,9 +212,18 @@ impl<'a> ModelPanel<'a> {
         if inline_provider {
             return Cow::Borrowed(&model.provider);
         }
+        if self.config.model_roles(model).is_worker_only() {
+            return i18n::text(lang, "model-role-effort-auto");
+        }
+        self.effort_label(index, spare)
+    }
+
+    fn effort_label(&self, index: usize, spare: usize) -> Cow<'_, str> {
+        let model = self.models[index];
         if !supports_effort(model) {
             return Cow::Borrowed("");
         }
+        let lang = self.config.language();
         let effort = model_effort(self.config, model).unwrap_or(ModelEffort::Default);
         if effort != ModelEffort::Default {
             return i18n::text(lang, effort.key());
@@ -182,6 +238,16 @@ impl<'a> ModelPanel<'a> {
         Cow::Borrowed("")
     }
 
+    fn icon_column_width(&self) -> usize {
+        let max_w = self
+            .models
+            .iter()
+            .map(|m| role_icons(self.config.model_roles(m)).width())
+            .max()
+            .unwrap_or(0);
+        if max_w == 0 { 2 } else { max_w + 1 }
+    }
+
     fn paint_model(
         &self,
         buf: &mut Buffer,
@@ -191,32 +257,58 @@ impl<'a> ModelPanel<'a> {
     ) {
         let model = self.models[index];
         let focused = index == self.selected;
-        let current = self
-            .config
-            .active_override
-            .selected_model
-            .as_ref()
-            .is_some_and(|active| active.matches(model));
+        let roles = self.config.model_roles(model);
+        let icons = role_icons(roles);
+        let prefix_w = self.icon_column_width();
         let name = model
             .display_name
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(&model.model_id);
         let inner = list_content_area(Rect::new(area.x, y, area.width, 1));
-        let width = usize::from(inner.width.saturating_sub(2));
+        let width = usize::from(inner.width).saturating_sub(prefix_w);
         let spare = width.saturating_sub(name.width());
         let status = self.status(index, area.height == 1, spare);
         let status = truncate_with_ellipsis(&status, (width / 2).max(spare.saturating_sub(2)));
         let name = truncate_with_ellipsis(name, width.saturating_sub(column_width(&status)));
+        let pad = " ".repeat(prefix_w.saturating_sub(icons.width()));
+        let label_style = role_color(roles, palette).map_or_else(
+            || list_label(focused, palette),
+            |fg| {
+                let style = Style::new().fg(fg);
+                if focused {
+                    style.add_modifier(Modifier::BOLD)
+                } else {
+                    style
+                }
+            },
+        );
         let mut spans = list_rail(focused, palette);
-        spans.push(if current {
-            Span::styled("✓ ", Style::new().fg(palette.accent_success))
-        } else {
-            Span::raw("  ")
-        });
-        spans.push(Span::styled(&name, list_label(focused, palette)));
+        spans.push(Span::raw(format!("{icons}{pad}")));
+        spans.push(Span::styled(&name, label_style));
         paint_line(buf, area.x, y, area.width, &Line::from(spans));
-        paint_summary(buf, inner, name.width() + 2, &status, palette);
+        paint_summary(buf, inner, name.width() + prefix_w, &status, palette);
+    }
+}
+
+fn role_icons(roles: ModelRoles) -> String {
+    let mut out = String::new();
+    if roles.manager {
+        out.push('🧠');
+    }
+    if roles.worker {
+        out.push('✋');
+    }
+    out
+}
+
+const fn role_color(roles: ModelRoles, palette: &ThemePalette) -> Option<Color> {
+    if roles.manager {
+        Some(palette.accent_success)
+    } else if roles.worker {
+        Some(palette.accent_approval)
+    } else {
+        None
     }
 }
 
@@ -275,11 +367,11 @@ mod tests {
         let rows = render(&store, &picker, 68, 24);
         assert_eq!(rows.len(), 12);
         assert_eq!(rows[2], "    alpha");
-        assert_eq!(rows[3], "  │   flash");
+        assert_eq!(rows[3], "  │    flash");
         assert_eq!(rows[4], "    beta");
-        assert!(rows[5].starts_with("  │ ✓ flash") && rows[5].ends_with("Off"));
-        assert!(rows[6].starts_with("  ┃   pro") && rows[6].ends_with("Default"));
-        assert_eq!(rows[7], "  │   mini");
+        assert!(rows[5].starts_with("  │ 🧠 flash") && rows[5].ends_with("Off"));
+        assert!(rows[6].starts_with("  ┃    pro") && rows[6].ends_with("Default"));
+        assert_eq!(rows[7], "  │    mini");
         assert_eq!(rows[9], "    gamma");
         assert_eq!(rows.join("").matches("Default").count(), 1);
         assert!(!rows[11].contains("3/6"));
@@ -289,7 +381,7 @@ mod tests {
         let rows = render(&store, &picker, 68, 24);
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[2], "    beta");
-        assert!(rows[3].starts_with("  ┃ ✓ flash") && rows[3].ends_with("Off"));
+        assert!(rows[3].starts_with("  ┃ 🧠 flash") && rows[3].ends_with("Off"));
         assert!(!rows.join("").contains("Default"));
     }
 
@@ -371,6 +463,46 @@ mod tests {
     }
 
     #[test]
+    fn footer_hint_matches_filtering_and_draft_state() {
+        let mut store = models();
+        let default_picker = PickerState::default();
+        let panel = ModelPanel::new(&store.config, &default_picker);
+        assert_eq!(panel.hint(), "model-picker-effort-help");
+
+        let filtering = PickerState {
+            query: "pro".into(),
+            selected: 0,
+        };
+        let panel = ModelPanel::new(&store.config, &filtering);
+        assert_eq!(panel.hint(), "model-picker-filter-effort-help");
+
+        let mut draft = store.config.committed_hybrid_draft();
+        draft.worker = Some(("beta".into(), "pro".into()));
+        store.config.hybrid_draft = Some(draft.clone());
+        let palette = ThemePalette::default();
+        let empty = ModelPanel::new(&store.config, &default_picker);
+        assert!(
+            empty
+                .footer_hint(UiLanguage::English, &palette)
+                .0
+                .contains("Space Role")
+        );
+        assert!(
+            empty
+                .footer_hint(UiLanguage::Chinese, &palette)
+                .0
+                .contains("Space 角色")
+        );
+
+        let filtered = ModelPanel::new(&store.config, &filtering);
+        for lang in [UiLanguage::English, UiLanguage::Chinese] {
+            let (text, _) = filtered.footer_hint(lang, &palette);
+            assert!(!text.contains("Space"), "{text}");
+            assert!(text.contains("Enter"), "{text}");
+        }
+    }
+
+    #[test]
     fn narrow_search_preserves_wide_names_before_optional_labels() {
         let mut store = models();
         store.config.language_override = Some(UiLanguage::Chinese);
@@ -387,5 +519,85 @@ mod tests {
         let rows = render(&store, &picker, 68, 5);
         assert_eq!(rows.len(), 4);
         assert!(rows[2].contains("暂无匹配模型"));
+    }
+
+    #[test]
+    fn hybrid_roles_render_emojis_and_theme_colors() {
+        let mut store = models();
+        store.config.hybrid = vela_protocol::contracts::config::HybridSummary {
+            manager: None,
+            worker: Some("beta/pro".into()),
+        };
+        let palette = ThemePalette::default();
+        let picker = PickerState::default();
+        let panel = ModelPanel::new(&store.config, &picker);
+        let area = Rect::new(0, 0, 68, 12);
+        let mut buf = Buffer::empty(area);
+        let _ = panel.render(&mut buf, area, &palette);
+        let row_fg = |y: u16, ch_needle: &str| {
+            (0..area.width).find_map(|x| {
+                let cell = buf.cell((x, y))?;
+                (cell.symbol() == ch_needle).then_some(cell.fg)
+            })
+        };
+        assert_eq!(row_fg(5, "f"), Some(palette.accent_success));
+        assert_eq!(row_fg(6, "p"), Some(palette.accent_approval));
+        let rendered: Vec<String> = (0..area.height)
+            .map(|y| {
+                let mut line = String::new();
+                let mut x = 0;
+                while x < area.width {
+                    let Some(cell) = buf.cell((x, y)) else {
+                        break;
+                    };
+                    let sym = cell.symbol();
+                    line.push_str(sym);
+                    x += u16::try_from(sym.width().max(1)).unwrap_or(1);
+                }
+                line
+            })
+            .collect();
+        assert!(rendered[5].contains("🧠 flash"), "{rendered:?}");
+        assert!(rendered[6].contains("✋ pro"), "{rendered:?}");
+    }
+
+    #[test]
+    fn worker_models_display_auto_effort() {
+        let mut store = models();
+        store.config.providers.insert(
+            "beta".into(),
+            vela_protocol::contracts::config::ProviderSummary {
+                preset_id: None,
+                protocols: vela_protocol::contracts::config::ProviderProtocols::single(
+                    vela_protocol::contracts::config::ModelProtocol::ChatCompletions,
+                ),
+                template_protocols: std::collections::BTreeMap::new(),
+            },
+        );
+        store
+            .config
+            .profiles
+            .push(vela_protocol::contracts::config::ProfileSummary {
+                profile_id: vela_protocol::ProfileId::new("vela-model:beta/pro")
+                    .unwrap_or_else(|e| unreachable!("{e}")),
+                model_id: "pro:beta".into(),
+                thinking_effort: Some(ThinkingEffort::Off),
+                policy_mode: vela_protocol::PolicyMode::WorkspaceAuto,
+                is_default: false,
+            });
+        store.config.hybrid = vela_protocol::contracts::config::HybridSummary {
+            manager: None,
+            worker: Some("beta/pro".into()),
+        };
+        let picker = PickerState::default();
+        let rows = render(&store, &picker, 68, 12);
+        assert!(
+            rows[5].contains("🧠 flash") && rows[5].ends_with("Off"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[6].contains("✋ pro") && rows[6].ends_with("auto"),
+            "{rows:?}"
+        );
     }
 }

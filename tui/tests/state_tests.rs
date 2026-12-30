@@ -2047,7 +2047,10 @@ async fn model_menu_preset_selection_and_effort_persist_across_reload()
     }
     overlay(&mut engine, OverlayEvent::Cursor { left: false })?;
     receive_model_edit(&mut engine).await?;
-    assert!(engine.store().ui_view.overlay.is_none());
+    assert!(matches!(
+        engine.store().ui_view.overlay,
+        Some(ActiveOverlay::ModelPicker { .. })
+    ));
     assert_eq!(
         engine
             .store()
@@ -2181,6 +2184,11 @@ async fn deepseek_preset_is_selectable_and_supports_max_effort()
             .and_then(|model| model.thinking_effort),
         Some(vela_protocol::ThinkingEffort::Max)
     );
+    assert!(matches!(
+        engine.store().ui_view.overlay,
+        Some(ActiveOverlay::ModelPicker { .. })
+    ));
+    overlay(&mut engine, OverlayEvent::Close)?;
     assert!(engine.store().ui_view.overlay.is_none());
     // Reopen the picker and add another model through its provider.
     for ch in "/model".chars() {
@@ -2220,7 +2228,10 @@ async fn deepseek_preset_is_selectable_and_supports_max_effort()
     overlay(&mut engine, OverlayEvent::SelectNext)?; // Low
     overlay(&mut engine, OverlayEvent::Cursor { left: false })?;
     receive_model_edit(&mut engine).await?;
-    assert!(engine.store().ui_view.overlay.is_none());
+    assert!(matches!(
+        engine.store().ui_view.overlay.as_ref(),
+        Some(ActiveOverlay::ModelPicker { picker }) if picker.query == "v4-pro" && picker.selected == 0
+    ));
     assert_eq!(
         engine
             .store()
@@ -2229,7 +2240,7 @@ async fn deepseek_preset_is_selectable_and_supports_max_effort()
             .selected_model
             .as_ref()
             .map(|model| (model.model_id.as_str(), model.thinking_effort)),
-        Some(("deepseek-v4-pro", Some(vela_protocol::ThinkingEffort::Low)))
+        Some(("deepseek-flash", Some(vela_protocol::ThinkingEffort::Max)))
     );
     assert!(engine.store().config.profiles.iter().any(|profile| {
         profile.model_id == "deepseek-v4-pro:deepseek"
@@ -2531,7 +2542,10 @@ async fn thinking_effort_saves_immediately_after_a_permission_change()
     overlay(&mut engine, OverlayEvent::SelectNext)?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
     receive_model_edit(&mut engine).await?;
-    assert!(engine.store().ui_view.overlay.is_none());
+    assert!(matches!(
+        engine.store().ui_view.overlay,
+        Some(ActiveOverlay::ModelPicker { .. })
+    ));
     assert_eq!(engine.store().config.policy_mode(), PolicyMode::FullAuto);
     assert_eq!(
         engine

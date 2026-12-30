@@ -216,19 +216,17 @@ pub enum SessionRole {
     /// Regular single-model session (or legacy read-only child session when `child == true`).
     #[default]
     Standard,
-    /// Hybrid-mode main session orchestrating `eye` (and optionally `hand`).
-    Brain,
-    /// Read-only research sub-session (`delegate_eye` or legacy `delegate_task`).
-    Eye,
-    /// Writable execution sub-session (`delegate_hand`).
-    Hand,
+    /// Hybrid-mode main session orchestrating `worker` sub-sessions.
+    Manager,
+    /// Single-level `worker` sub-session (read-only or writable per invocation `mode`).
+    Worker,
 }
 
 impl SessionRole {
-    /// Returns `true` for single-level child sub-sessions (`Eye` or `Hand`).
+    /// Returns `true` for hybrid worker sub-sessions.
     #[must_use]
     pub const fn is_child(self) -> bool {
-        matches!(self, Self::Eye | Self::Hand)
+        matches!(self, Self::Worker)
     }
 }
 

@@ -165,7 +165,7 @@ pub(crate) fn enter_assembling_context(
         last_usage_seq: run.last_usage_seq,
         is_final_step,
         role: run.role,
-        has_hand: run.has_hand(),
+        allow_write: run.allow_write,
         cancellation: run.cancellation.clone(),
     };
     match ctx

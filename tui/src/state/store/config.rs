@@ -8,7 +8,7 @@ use vela_protocol::contracts::config::{
 };
 
 use vela_protocol::ProfileId;
-use vela_protocol::contracts::config::{GlobalPolicyMode, ProfileSummary};
+use vela_protocol::contracts::config::{GlobalPolicyMode, HybridSummary, ProfileSummary};
 use vela_protocol::contracts::model::ModelDescriptor;
 use vela_protocol::{PolicyMode, ThinkingEffort};
 
@@ -58,6 +58,65 @@ pub struct LocalModelOverride {
     pub policy_mode: PolicyMode,
 }
 
+/// Role assignment flags displayed for one model row in `/model`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ModelRoles {
+    pub(crate) manager: bool,
+    pub(crate) worker: bool,
+}
+
+impl ModelRoles {
+    pub(crate) const fn is_worker_only(self) -> bool {
+        !self.manager && self.worker
+    }
+}
+
+/// Fixed cycle position for the row currently being stepped with `Space`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CycleSlot {
+    None,
+    Worker,
+    Manager,
+}
+
+/// Snapshot of other rows' roles while stepping one row through `None -> Worker -> Manager`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoleCycle {
+    pub(crate) route: (String, String),
+    pub(crate) slot: CycleSlot,
+    pub(crate) base_manager: Option<(String, String)>,
+    pub(crate) base_worker: Option<(String, String)>,
+}
+
+/// Uncommitted `/model` role assignment draft edited with `Space` and validated on `Enter`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct HybridDraft {
+    pub(crate) manager: Option<(String, String)>,
+    pub(crate) worker: Option<(String, String)>,
+    pub(crate) initial_manager: Option<(String, String)>,
+    pub(crate) initial_worker: Option<(String, String)>,
+    pub(crate) cycle: Option<RoleCycle>,
+    pub(crate) error: Option<crate::i18n::UiText>,
+    pub(crate) pending_id: Option<u64>,
+}
+
+impl HybridDraft {
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.manager != self.initial_manager || self.worker != self.initial_worker
+    }
+
+    pub(crate) fn roles_for(&self, provider: &str, model_id: &str) -> ModelRoles {
+        let matches = |slot: &Option<(String, String)>| {
+            slot.as_ref()
+                .is_some_and(|(p, m)| p == provider && m == model_id)
+        };
+        ModelRoles {
+            manager: matches(&self.manager),
+            worker: matches(&self.worker),
+        }
+    }
+}
+
 /// Configuration and read-only kernel catalog slice (`Store.config`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigSlice {
@@ -92,6 +151,10 @@ pub struct ConfigSlice {
     pub(crate) queued_default_model: Option<ModelDescriptor>,
     /// Last confirmed permission setting from the user-global core configuration.
     pub global_policy_mode: Option<PolicyMode>,
+    /// Resolved hybrid delegation roles (`manager` / `worker`) from Config.
+    pub hybrid: HybridSummary,
+    /// Staged `/model` role edits awaiting `Enter` validation and save.
+    pub(crate) hybrid_draft: Option<HybridDraft>,
     policy_mode_revision: Option<u64>,
     pending_policy_saves: usize,
     requested_policy_mode: Option<PolicyMode>,
@@ -253,5 +316,47 @@ impl ConfigSlice {
             .as_ref()
             .and_then(|current| self.models.iter().position(|model| current.matches(model)))
             .unwrap_or_default()
+    }
+
+    /// Returns `true` when hybrid `worker` delegation is active.
+    #[must_use]
+    pub const fn has_hybrid_workers(&self) -> bool {
+        self.hybrid.worker.is_some()
+    }
+
+    pub(crate) fn committed_hybrid_draft(&self) -> HybridDraft {
+        let split = |route: &Option<String>| {
+            route
+                .as_deref()
+                .and_then(|raw| raw.split_once('/'))
+                .map(|(p, m)| (p.to_owned(), m.to_owned()))
+        };
+        let manager = self
+            .active_override
+            .selected_model
+            .as_ref()
+            .map(|m| (m.provider.clone(), m.model_id.clone()));
+        let worker = split(&self.hybrid.worker);
+        HybridDraft {
+            initial_manager: manager.clone(),
+            initial_worker: worker.clone(),
+            manager,
+            worker,
+            ..HybridDraft::default()
+        }
+    }
+
+    pub(crate) fn model_roles(&self, model: &ModelDescriptor) -> ModelRoles {
+        if let Some(draft) = self.hybrid_draft.as_ref() {
+            return draft.roles_for(&model.provider, &model.model_id);
+        }
+        let route = format!("{}/{}", model.provider, model.model_id);
+        let manager = self
+            .active_override
+            .selected_model
+            .as_ref()
+            .is_some_and(|active| active.matches(model));
+        let worker = self.hybrid.worker.as_deref() == Some(&route);
+        ModelRoles { manager, worker }
     }
 }

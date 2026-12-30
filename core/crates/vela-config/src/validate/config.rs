@@ -11,9 +11,7 @@ use vela_protocol::{ProfileId, ThinkingEffort};
 
 use crate::loader::EnvSource;
 use crate::pipeline::merge::MergedHybrid;
-use crate::pipeline::{
-    MergedConfig, MergedCore, MergedProfile, MergedProvider, reload_err, resolve_system_prompt,
-};
+use crate::pipeline::{MergedConfig, MergedCore, MergedProfile, reload_err, resolve_system_prompt};
 use crate::state::{
     ConfigState, CoreConfig, DEFAULT_PROFILE_ID, ExtensionsConfig, GatewayConfig, ProfileConfig,
 };
@@ -27,13 +25,13 @@ pub(crate) fn validate_and_build(
     catalog: std::sync::Arc<ModelPresets>,
 ) -> Result<ConfigState, ConfigReloadError> {
     let built = build_providers(&merged.providers, env, &catalog)?;
-    let hybrid = build_hybrid(&merged.hybrid, &built.providers, &merged.providers)?;
-    let effective_default_model = if merged.brain_overridden {
+    let hybrid = build_hybrid(&merged.hybrid, &built.providers)?;
+    let effective_default_model = if merged.manager_overridden {
         merged.core.default_model.as_deref()
     } else {
         merged
             .hybrid
-            .brain
+            .manager
             .as_deref()
             .or(merged.core.default_model.as_deref())
     };
@@ -165,7 +163,7 @@ pub(crate) fn refresh_catalog(
         &next.providers,
         next.extensions.max_tool_timeout_ms,
     )?;
-    validate_hybrid_capabilities(&next.hybrid, &next.providers)?;
+    next.hybrid = refresh_hybrid_routes(&next.hybrid, &next.providers)?;
     next.catalog = std::sync::Arc::new(catalog);
     Ok(next)
 }
@@ -173,24 +171,18 @@ pub(crate) fn refresh_catalog(
 fn build_hybrid(
     raw: &MergedHybrid,
     providers: &HashMap<String, ProviderConfig>,
-    merged_providers: &BTreeMap<String, MergedProvider>,
 ) -> Result<HybridSnapshot, ConfigReloadError> {
     let resolve_role = |field: &str, value: Option<&str>| {
         value
-            .map(|route| resolve_hybrid_route(field, route, providers, merged_providers))
+            .map(|route| resolve_hybrid_route(field, route, providers))
             .transpose()
     };
-    let brain = resolve_role("hybrid.brain", raw.brain.as_deref())?;
-    let explicit_eye = resolve_role("hybrid.eye", raw.eye.as_deref())?;
-    let hand = resolve_role("hybrid.hand", raw.hand.as_deref())?;
-    let eye_reuses_hand = explicit_eye.is_none() && hand.is_some();
-    let eye = explicit_eye.or_else(|| hand.clone());
+    let manager = resolve_role("hybrid.manager", raw.manager.as_deref())?;
+    let worker = resolve_role("hybrid.worker", raw.worker.as_deref())?;
     Ok(HybridSnapshot {
         revision: 1,
-        brain,
-        eye,
-        hand,
-        eye_reuses_hand,
+        manager,
+        worker,
     })
 }
 
@@ -198,11 +190,19 @@ fn resolve_hybrid_route(
     location: &str,
     route: &str,
     providers: &HashMap<String, ProviderConfig>,
-    merged_providers: &BTreeMap<String, MergedProvider>,
 ) -> Result<HybridRoleRoute, ConfigReloadError> {
     let (provider_name, model_name) = route
         .split_once('/')
         .ok_or_else(|| reload_err(location, "expected provider/model"))?;
+    build_hybrid_route(location, provider_name, model_name, providers)
+}
+
+fn build_hybrid_route(
+    location: &str,
+    provider_name: &str,
+    model_name: &str,
+    providers: &HashMap<String, ProviderConfig>,
+) -> Result<HybridRoleRoute, ConfigReloadError> {
     let spec = providers
         .get(provider_name)
         .and_then(|p| p.models.iter().find(|m| m.id == model_name))
@@ -220,52 +220,35 @@ fn resolve_hybrid_route(
             ),
         ));
     }
-    let thinking_effort = merged_providers
-        .get(provider_name)
-        .and_then(|p| p.thinking_efforts.get(model_name))
-        .and_then(|pref| pref.effort());
     Ok(HybridRoleRoute {
         model_id: format!("{model_name}:{provider_name}"),
-        thinking_effort,
+        thinking: spec.capabilities.thinking.clone(),
     })
 }
 
-fn validate_hybrid_capabilities(
+fn refresh_hybrid_routes(
     hybrid: &HybridSnapshot,
     providers: &HashMap<String, ProviderConfig>,
-) -> Result<(), ConfigReloadError> {
-    // An `eye` that reuses `hand` would only repeat the same route under a misleading field.
-    let eye = if hybrid.eye_reuses_hand {
-        None
-    } else {
-        hybrid.eye.as_ref()
+) -> Result<HybridSnapshot, ConfigReloadError> {
+    let resolve_role = |field: &str, route: &Option<HybridRoleRoute>| {
+        route
+            .as_ref()
+            .map(|role| {
+                let (model_name, provider_name) = role
+                    .model_id
+                    .rsplit_once(':')
+                    .ok_or_else(|| reload_err(field, "expected model:provider route"))?;
+                build_hybrid_route(field, provider_name, model_name, providers)
+            })
+            .transpose()
     };
-    for (field, role) in [
-        ("hybrid.brain", hybrid.brain.as_ref()),
-        ("hybrid.eye", eye),
-        ("hybrid.hand", hybrid.hand.as_ref()),
-    ] {
-        let Some(route) = role else {
-            continue;
-        };
-        let specs = resolve_model_specs(providers, &route.model_id);
-        let Some(spec) = specs.first() else {
-            return Err(reload_err(
-                field,
-                format!("model `{}` is no longer available", route.display_route()),
-            ));
-        };
-        if !spec.capabilities.tool_calling {
-            return Err(reload_err(
-                field,
-                format!(
-                    "model `{}` must support tool_calling for hybrid mode",
-                    route.display_route()
-                ),
-            ));
-        }
-    }
-    Ok(())
+    let manager = resolve_role("hybrid.manager", &hybrid.manager)?;
+    let worker = resolve_role("hybrid.worker", &hybrid.worker)?;
+    Ok(HybridSnapshot {
+        revision: hybrid.revision,
+        manager,
+        worker,
+    })
 }
 
 fn build_profiles(

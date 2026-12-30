@@ -16,7 +16,7 @@ use crate::run::phase::{CommitOutcomeIntent, ExecutingToolsState, StepPhase, Too
 use crate::run::settlement::publish_step_finished;
 use crate::run::state::TerminalIntent;
 use crate::run::subagent::{
-    SubagentQueueContext, build_normal_queue, prepare_subagent_queue, validate_hand_call,
+    SubagentQueueContext, build_normal_queue, prepare_subagent_queue, validate_worker_serial_call,
 };
 use crate::run::working_state::update_working_state_from_step;
 use crate::service::{OrchestratorServiceState, ReplyTargetRoute};
@@ -100,8 +100,8 @@ pub(crate) fn advance_normal_tools(
         activation,
         resume,
     } = match next {
-        NextSerial::Hand { slot_idx, task } => {
-            subagent::dispatch_hand_subagent_create(ctx, run_id, slot_idx, task);
+        NextSerial::Worker { slot_idx, call } => {
+            subagent::dispatch_serial_worker_create(ctx, run_id, slot_idx, call);
             return;
         }
         NextSerial::Tool(dispatch) => *dispatch,
@@ -149,7 +149,10 @@ pub(super) fn workspace_finished(
 
 enum NextSerial {
     Tool(Box<Dispatch>),
-    Hand { slot_idx: usize, task: String },
+    Worker {
+        slot_idx: usize,
+        call: crate::run::subagent::DelegationCall,
+    },
 }
 
 struct Dispatch {
@@ -198,27 +201,27 @@ fn take_page(
     }
 }
 
-/// Launch preconditions for one queued `Hand` call.
+/// Launch preconditions for one queued serial `worker` call (`mode = "write"` or `resume`).
 #[derive(Clone, Copy)]
-struct HandGate {
+struct WorkerGate {
     /// `true` when the parent run is itself a sub-session, which forbids nested delegation.
     parent_is_sub_session: bool,
-    /// `true` when the run's hybrid snapshot configures a `hand` model.
-    has_hand: bool,
+    /// `true` when the run's hybrid snapshot configures a `worker` model.
+    has_worker: bool,
     /// `true` when global `max_active_runs` leaves no room for another child run.
     at_cap: bool,
 }
 
-/// Pops the next queued `hand` call once the parent's serial slot is free.
+/// Pops the next queued serial `worker` call once the parent's serial slot is free.
 ///
-/// At the global run cap a `hand` call fails fast rather than queueing forever; while sibling
+/// At the global run cap a call fails fast rather than queueing forever; while sibling
 /// children are still active it waits for them to settle first, since they are the only thing
 /// that can free capacity for this run.
-fn try_pop_hand(
+fn try_pop_worker(
     bus: &BusHandle,
     trace: &vela_protocol::TraceContext,
     exec: &mut ExecutingToolsState,
-    gate: HandGate,
+    gate: WorkerGate,
     allowlist: &vela_protocol::ToolFilter,
 ) -> Option<Result<NextSerial, ()>> {
     if gate.at_cap {
@@ -227,7 +230,13 @@ fn try_pop_hand(
         }
         let item = exec.pending_normal.pop_front()?;
         let original = &exec.assistant_msg.tool_calls[item.slot_idx];
-        subagent::publish_hand_started(bus, trace, exec, item.slot_idx);
+        subagent::publish_worker_started(
+            bus,
+            trace,
+            exec,
+            item.slot_idx,
+            vela_protocol::ToolRiskLevel::Mutating,
+        );
         let result = ToolResult::from_error(
             original.id.clone(),
             original.name.clone(),
@@ -239,22 +248,37 @@ fn try_pop_hand(
     }
     let item = exec.pending_normal.pop_front()?;
     let original = &exec.assistant_msg.tool_calls[item.slot_idx];
-    subagent::publish_hand_started(bus, trace, exec, item.slot_idx);
-    match validate_hand_call(
+    match validate_worker_serial_call(
         gate.parent_is_sub_session,
-        gate.has_hand,
+        gate.has_worker,
         allowlist,
         &original.arguments,
     ) {
-        Ok(task) => {
+        Ok(call) => {
+            let risk = match call.mode {
+                vela_protocol::contracts::tool::WorkerMode::Write => {
+                    vela_protocol::ToolRiskLevel::Mutating
+                }
+                vela_protocol::contracts::tool::WorkerMode::ReadOnly => {
+                    vela_protocol::ToolRiskLevel::ReadOnly
+                }
+            };
+            subagent::publish_worker_started(bus, trace, exec, item.slot_idx, risk);
             exec.in_flight_normal = Some(item.slot_idx);
             exec.in_flight_limit = exec.refresh_slot_limit();
-            Some(Ok(NextSerial::Hand {
+            Some(Ok(NextSerial::Worker {
                 slot_idx: item.slot_idx,
-                task,
+                call,
             }))
         }
         Err(error) => {
+            subagent::publish_worker_started(
+                bus,
+                trace,
+                exec,
+                item.slot_idx,
+                vela_protocol::ToolRiskLevel::Mutating,
+            );
             let result = ToolResult::from_error(original.id.clone(), original.name.clone(), error);
             exec.record_result(item.slot_idx, result, exec.slot_limit);
             subagent::publish_finished(bus, trace, exec, item.slot_idx);
@@ -276,12 +300,12 @@ fn pop_next_allowed_tool(
         }
         let trace = run.trace_step();
         let allowlist = run.profile.tool_allowlist.with_baseline_tools();
-        let hand_gate = HandGate {
+        let worker_gate = WorkerGate {
             parent_is_sub_session: run.parent_run_id.is_some(),
-            has_hand: run.has_hand(),
+            has_worker: run.has_worker(),
             at_cap,
         };
-        let read_only_child = run.role == vela_protocol::SessionRole::Eye;
+        let read_only_child = run.parent_run_id.is_some() && !run.allow_write;
         let StepPhase::ExecutingTools(exec) = &mut run.phase else {
             return None;
         };
@@ -290,10 +314,10 @@ fn pop_next_allowed_tool(
         }
         if matches!(
             exec.pending_normal.front().map(|i| &i.route),
-            Some(ToolRoute::Hand)
+            Some(ToolRoute::WorkerSerial)
         ) {
-            match try_pop_hand(&ctx.bus, &trace, exec, hand_gate, &allowlist) {
-                Some(Ok(hand)) => return Some(hand),
+            match try_pop_worker(&ctx.bus, &trace, exec, worker_gate, &allowlist) {
+                Some(Ok(worker)) => return Some(worker),
                 Some(Err(())) => return None,
                 None => continue,
             }

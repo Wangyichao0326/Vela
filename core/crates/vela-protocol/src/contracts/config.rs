@@ -16,7 +16,7 @@ pub use auth::{
 };
 pub use models::{
     ConfigEditModels, ConfigGetContextConfig, ConfigGetModels, ConfigGetPolicyRules, ConfigReload,
-    ConfigSetPolicyMode, ConfigUpdated, ConfiguredModels, CustomModel, DelegateRole,
+    ConfigSetPolicyMode, ConfigUpdated, ConfiguredModels, CustomModel, DelegateRoleChange,
     GlobalPolicyMode, HybridSummary, ModelConfigEdit, ProviderCredential, ProviderSummary,
 };
 pub use presets::{

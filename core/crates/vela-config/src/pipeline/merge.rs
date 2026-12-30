@@ -170,16 +170,15 @@ pub(crate) struct MergedPolicy {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct MergedHybrid {
-    pub(crate) brain: Option<String>,
-    pub(crate) eye: Option<String>,
-    pub(crate) hand: Option<String>,
+    pub(crate) manager: Option<String>,
+    pub(crate) worker: Option<String>,
 }
 
 #[derive(Clone)]
 pub(crate) struct MergedConfig {
     pub(crate) core: MergedCore,
     pub(crate) hybrid: MergedHybrid,
-    pub(crate) brain_overridden: bool,
+    pub(crate) manager_overridden: bool,
     pub(crate) web_search: vela_protocol::contracts::config::WebSearchConfig,
     pub(crate) models: super::models::ModelSettings,
     pub(crate) providers: BTreeMap<String, MergedProvider>,
@@ -204,7 +203,7 @@ impl Default for MergedConfig {
         Self {
             core: MergedCore::default(),
             hybrid: MergedHybrid::default(),
-            brain_overridden: false,
+            manager_overridden: false,
             web_search: vela_protocol::contracts::config::WebSearchConfig::default(),
             models: super::models::ModelSettings::default(),
             providers: BTreeMap::new(),
@@ -228,9 +227,8 @@ pub(crate) fn merge_global_layer(
     merge_core(&mut merged.core, raw.core);
     if let Some(hybrid) = raw.hybrid {
         merged.hybrid = MergedHybrid {
-            brain: hybrid.brain,
-            eye: hybrid.eye,
-            hand: hybrid.hand,
+            manager: hybrid.manager,
+            worker: hybrid.worker,
         };
     }
     if let Some(search) = raw.web_search {

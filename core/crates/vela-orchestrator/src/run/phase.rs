@@ -4,9 +4,10 @@ use std::collections::{HashMap, VecDeque};
 
 use vela_protocol::contracts::orchestrator::StepPhaseSummary;
 use vela_protocol::contracts::policy::ToolCallVerdict;
+use vela_protocol::contracts::tool::WorkerMode;
 use vela_protocol::{
     ConversationMessage, ModelFacingError, RunId, SessionId, SessionRole, StepRecord, StepStatus,
-    TokenUsage, ToolCall, ToolResult,
+    ThinkingEffort, TokenUsage, ToolCall, ToolResult,
 };
 
 /// Composite tools get their own mandatory policy round after compilation.
@@ -14,10 +15,9 @@ use vela_protocol::{
 pub(crate) enum ToolRoute {
     Ordinary(ToolCallVerdict),
     Filesystem,
-    /// Serial writable delegation: occupies `in_flight_normal`, so it never overlaps another
-    /// serial tool or another `hand` call, but it may overlap in-flight `Eye` children of the
-    /// same step (file version tags keep their edits consistent).
-    Hand,
+    /// Serial `worker` call (`mode = "write"` or `resume = Some(...)`): occupies `in_flight_normal`,
+    /// so mutating or resumed worker runs never overlap each other or serial tools.
+    WorkerSerial,
 }
 
 /// Queued ordinary tool entry awaiting serial dispatch through `Tool`.
@@ -27,36 +27,44 @@ pub(crate) struct PendingNormalTool {
     pub(crate) route: ToolRoute,
 }
 
-/// Queued single-level `SubAgent` invocation awaiting a concurrency slot.
+/// Queued single-level `SubAgent` / `Worker` invocation awaiting a concurrency slot.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingSubAgent {
     pub(crate) slot_idx: usize,
     pub(crate) task: String,
+    pub(crate) mode: WorkerMode,
+    pub(crate) resume: Option<SessionId>,
+    pub(crate) thinking_effort: Option<ThinkingEffort>,
 }
 
 /// Lifecycle state of an active single-level child sub-agent spawned from `ExecutingTools`.
 #[derive(Debug, Clone)]
 pub(crate) enum ChildTaskState {
-    /// Waiting for `SessionCreate` and/or `ConfigGetProfile` before `child_run_id` is assigned.
+    /// Waiting for `SessionCreate`/`SessionLoad` and/or `ConfigGetProfile` before `child_run_id` is assigned.
     Spawning {
         slot_idx: usize,
         task: String,
+        mode: WorkerMode,
+        resume: Option<SessionId>,
+        thinking_effort: Option<ThinkingEffort>,
         role: SessionRole,
         child_session_id: Option<SessionId>,
     },
     /// Child run is active in `ActiveRuns` and will notify parent directly on settlement.
-    Running { role: SessionRole },
+    Running {
+        mode: WorkerMode,
+        child_session_id: SessionId,
+    },
 }
 
 impl ChildTaskState {
-    pub(crate) const fn role(&self) -> SessionRole {
+    pub(crate) const fn counts_toward_parallel_limit(&self) -> bool {
         match self {
-            Self::Spawning { role, .. } | Self::Running { role } => *role,
+            Self::Spawning { mode, resume, .. } => {
+                matches!(mode, WorkerMode::ReadOnly) && resume.is_none()
+            }
+            Self::Running { mode, .. } => matches!(mode, WorkerMode::ReadOnly),
         }
-    }
-
-    pub(crate) const fn is_hand(&self) -> bool {
-        matches!(self.role(), SessionRole::Hand)
     }
 }
 

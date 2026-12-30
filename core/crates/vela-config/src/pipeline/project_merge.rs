@@ -61,9 +61,9 @@ pub(crate) fn merge_project_layer(
     let pins_default_model = raw.core.default_model.is_some();
     merge_core(&mut merged.core, raw.core);
     if pins_default_model {
-        // A workspace-level default model outranks the user-global `[hybrid].brain` pointer,
+        // A workspace-level default model outranks the user-global `[hybrid].manager` pointer,
         // just like CLI `--model` and a saved picker choice do.
-        merged.brain_overridden = true;
+        merged.manager_overridden = true;
     }
     for (name, prof) in raw.profiles {
         merge_project_profile(merged, &name, prof, origin_dir, &baseline)?;

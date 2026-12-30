@@ -157,8 +157,19 @@ fn handle_session_load_reply(
     corr_id: Option<MessageId>,
     payload: Result<Result<SessionLoadResult, SystemError>, BusError>,
 ) {
-    let Some(ReplyTargetRoute::Init(init_id)) = ctx.state.take_reply_route(corr_id) else {
+    let Some(route) = ctx.state.take_reply_route(corr_id) else {
         return;
+    };
+    let init_id = match route {
+        ReplyTargetRoute::Init(init_id) => init_id,
+        ReplyTargetRoute::SubAgentSpawn {
+            parent_run_id,
+            child_task_id,
+        } => {
+            subagent::handle_child_session_load_reply(ctx, &parent_run_id, child_task_id, payload);
+            return;
+        }
+        _ => return,
     };
     let Some(mut pending) = ctx.state.pending_inits.remove(&init_id) else {
         return;
@@ -290,7 +301,7 @@ fn promote_and_launch_run(
         vela_protocol::contracts::config::HybridSnapshot::default()
     };
     let role = if cmd.parent_run_id.is_none() && hybrid.is_active() {
-        SessionRole::Brain
+        SessionRole::Manager
     } else {
         SessionRole::Standard
     };
@@ -302,6 +313,7 @@ fn promote_and_launch_run(
         parent_run_id: cmd.parent_run_id,
         parent_link: None,
         role,
+        allow_write: false,
         hybrid,
         policy_mode: cmd
             .policy_mode

@@ -49,10 +49,10 @@ impl Documents {
         self.saved.selection = Some(Selection {
             configured_profile: self.configured.default_profile.clone(),
             configured_model: self.configured.default_model.clone(),
-            configured_brain: self
+            configured_manager: self
                 .configured_hybrid
                 .as_ref()
-                .and_then(|h| h.brain.clone()),
+                .and_then(|h| h.manager.clone()),
             profile,
             model,
         });

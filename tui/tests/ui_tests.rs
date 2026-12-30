@@ -3032,10 +3032,9 @@ fn workspace_list_overlays_share_the_completion_anchor_and_canvas() -> Result<()
                     Some(modal.x + 4)
                 );
                 let y = modal.y + 3;
-                assert_eq!(find_row_col(&buf, y, "┃ ✓ model-1"), Some(modal.x + 2));
-                assert_eq!(buf[(modal.x + 2, y)].fg, buf[(modal.x + 6, y)].fg);
-                assert_ne!(buf[(modal.x + 4, y)].fg, buf[(modal.x + 6, y)].fg);
-                assert_eq!(buf[(modal.x + 6, y)].bg, buf[(modal.x, y)].bg);
+                assert_eq!(find_row_col(&buf, y, "┃ 🧠  model-1"), Some(modal.x + 2));
+                assert_ne!(buf[(modal.x + 2, y)].fg, buf[(modal.x + 7, y)].fg);
+                assert_eq!(buf[(modal.x + 7, y)].bg, buf[(modal.x, y)].bg);
             }
         }
         store.ui_view.overlay = None;

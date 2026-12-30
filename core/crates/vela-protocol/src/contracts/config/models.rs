@@ -39,26 +39,13 @@ impl ProviderSummary {
     }
 }
 
-/// Delegated hybrid worker role assignable to a configured model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DelegateRole {
-    /// Read-only research worker (`delegate_eye`).
-    Eye,
-    /// Writable execution worker (`delegate_hand`).
-    Hand,
-}
-
 /// Non-sensitive hybrid role routing summary exposed to pickers/UIs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HybridSummary {
-    /// Configured explicit `[hybrid].brain` route (`"provider/model"`), if any.
-    pub brain: Option<String>,
-    /// Effective `eye` route (`"provider/model"`), including automatic fallback to `hand`.
-    pub eye: Option<String>,
-    /// Configured `hand` route (`"provider/model"`), if any.
-    pub hand: Option<String>,
-    /// `true` when `eye` is automatically reusing `hand`.
-    pub eye_reuses_hand: bool,
+    /// Configured explicit `[hybrid].manager` route (`"provider/model"`), if any.
+    pub manager: Option<String>,
+    /// Configured `worker` route (`"provider/model"`), if any.
+    pub worker: Option<String>,
 }
 
 /// Credential-free profiles and model routes from one configuration revision.
@@ -70,7 +57,7 @@ pub struct ConfiguredModels {
     pub sync_status: PresetSyncStatus,
     /// User-global permission mode, when configured.
     pub policy_mode: Option<PolicyMode>,
-    /// Resolved hybrid delegation roles (`brain` / `eye` / `hand`).
+    /// Resolved hybrid delegation roles (`manager` / `worker`).
     pub hybrid: HybridSummary,
     /// Configuration revision used for all entries.
     pub revision: u64,
@@ -120,6 +107,22 @@ pub struct CustomModel {
     pub tool_calling: bool,
     /// User-selected reasoning options.
     pub thinking: crate::ThinkingCapability,
+}
+
+/// Requested change to a hybrid delegation worker role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DelegateRoleChange {
+    /// Keep the current effective setting for this role.
+    Unchanged,
+    /// Explicitly clear the role, overriding any configured `core.toml` route.
+    Clear,
+    /// Assign the role to the given provider and model.
+    Assign {
+        /// Provider instance name.
+        provider: String,
+        /// Existing model ID.
+        model: String,
+    },
 }
 
 /// User-global configuration edit submitted by an in-process frontend.
@@ -186,12 +189,12 @@ pub enum ModelConfigEdit {
         /// Also switch the persisted default model to this model.
         make_default: bool,
     },
-    /// Assign or clear a hybrid delegation role (`eye` or `hand`) in `state.toml`.
-    SetDelegateRole {
-        /// Target delegation role.
-        role: DelegateRole,
-        /// `(provider, model)` route to assign, or `None` to clear this role.
-        route: Option<(String, String)>,
+    /// Atomically update the default model (`manager`) and hybrid `worker` role.
+    SetHybridRoles {
+        /// New default model `(provider, model ID)` to select, or `None` to leave it unchanged.
+        manager: Option<(String, String)>,
+        /// Change for the `worker` delegation role.
+        worker: DelegateRoleChange,
     },
 }
 

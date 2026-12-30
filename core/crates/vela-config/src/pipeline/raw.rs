@@ -31,9 +31,8 @@ pub(crate) struct RawConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RawHybridConfig {
-    pub(crate) brain: Option<String>,
-    pub(crate) eye: Option<String>,
-    pub(crate) hand: Option<String>,
+    pub(crate) manager: Option<String>,
+    pub(crate) worker: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -218,6 +218,22 @@ impl SessionState {
         metrics.llm.record_request(event);
     }
 
+    pub(crate) fn record_child_model_request(
+        &mut self,
+        parent_run_id: Option<&RunId>,
+        event: &ModelRequestFinished,
+    ) {
+        let Some(metrics) = self.active_run_metrics.as_mut() else {
+            return;
+        };
+        if parent_run_id
+            .is_some_and(|id| metrics.run_id.as_ref().is_some_and(|active| active != id))
+        {
+            return;
+        }
+        metrics.llm.record_child_request(event);
+    }
+
     pub(crate) fn record_step_usage(&mut self, run_id: Option<&RunId>, usage: &TokenUsage) {
         let Some(metrics) = self.active_run_metrics.as_mut() else {
             return;
