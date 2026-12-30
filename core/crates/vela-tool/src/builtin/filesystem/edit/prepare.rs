@@ -57,11 +57,7 @@ pub(super) fn prepare<'a>(
                 return Err((first, "missing_version").into());
             };
             if current_version != sent_version {
-                return Err(Failure::stale_version(
-                    first,
-                    sent_version,
-                    &current_version,
-                ));
+                return Err((first, "stale_version").into());
             }
             let (body, details) = transform(fs, &original, &group)?;
             let parent = fs

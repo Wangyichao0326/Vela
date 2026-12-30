@@ -55,15 +55,6 @@ struct Prepared<'a> {
 
 struct Failure(usize, String);
 
-impl Failure {
-    fn stale_version(index: usize, sent: &str, current: &str) -> Self {
-        Self(
-            index,
-            format!("stale_version sent={sent} current={current}"),
-        )
-    }
-}
-
 impl From<(usize, &'static str)> for Failure {
     fn from((index, reason): (usize, &'static str)) -> Self {
         Self(index, reason.to_owned())
@@ -244,12 +235,13 @@ fn failure(index: usize, reason: &str, states: &[CommitState], timed_out: bool) 
         })
         .collect();
     let changed = states.iter().any(|s| *s != CommitState::Uncommitted);
-    let message = if changed && reason.starts_with("stale_version sent=") {
-        format!("ops[{index}] {reason}. Check edit report")
-    } else if changed {
+    let message = if changed {
         format!("ops[{index}] {reason} ops={report}{EDIT_REPORT_TRAILER}")
-    } else if reason.starts_with("stale_version sent=") {
-        format!("ops[{index}] {reason}. All uncommitted")
+    } else if reason == "stale_version" {
+        // Nothing was committed, so naming the fix is safe: the model only has to look again.
+        format!(
+            "ops[{index}] stale_version: content changed or tag expired; re-read and retry. All uncommitted"
+        )
     } else {
         let detailed =
             format!("ops[{index}] {reason}: all uncommitted. Inspect and rebuild the plan");

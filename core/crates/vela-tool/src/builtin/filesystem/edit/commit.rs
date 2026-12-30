@@ -1,6 +1,6 @@
 //! Stage sibling files, revalidate identities and record each rename in operation order.
 
-use super::{CommitState, Failure, Prepared, Result, reason};
+use super::{CommitState, Prepared, Result, reason};
 use crate::builtin::filesystem::access::{Access, Stage};
 use crate::builtin::filesystem::limits::MAX_FILE_BYTES;
 
@@ -35,7 +35,7 @@ impl Prepared<'_> {
             if let Some(sent_version) = self.version
                 && current_version != sent_version
             {
-                return Err(Failure::stale_version(i, sent_version, &current_version));
+                return Err((i, "stale_version").into());
             }
         }
         let stale = (i, "stage_changed");

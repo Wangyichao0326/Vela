@@ -238,6 +238,7 @@ Tokio 中已启动运行的 `spawn_blocking` 闭包无法仅靠丢弃 `JoinHandl
 - 省略 `query` 时默认输出文件名。有 `query` 时默认输出 `matches`。`count` 统计正文命中次数，必须提供 `query`。仅 `matches` 支持非零的 `context_before` 和 `context_after`。完成搜索且没有命中时，结果标题标明零命中，`count` 则显示 `total: 0`。
 - 同一文件的多段内容可用一次 `read` 读取，例如 `"ranges":[[1,3],[9,9]]`。行号从 1 开始，包含两端，每批合计最多 64 个区间。各次调用独立授权和读取，不跨调用复用文件正文。
 - `read` 的 `max_bytes` 包含版本头、路径、行号和换行符。命中行或搜索结果上的 `[version=…]` 头就是 `edit` 需要的 `version`。遇到 `capture_limit` 时，按提示用 `start_line` 从首个未读完的行继续。若本次选中的第一行就放不下，按提示增大 `max_bytes` 并单独重试该项。单项最多捕获 512 KiB，超过此上限的行只能显示预览。`resume` 只能翻阅已捕获的内容。
+- `[version=…]` 标签在一次 run 内按内容寻址：以相同字节重写（`touch`，或编辑器换新 inode 保存）不会使其失效，字节一旦变化就以 `stale_version` 失败。标签不跨 run 存活，因此更早轮次观察到的文件在编辑前需重新读取。遇到 `stale_version` 且尚未提交任何改动时，重新读取后重试即可。
 
 `ToolExecute.expected_extension` 携带审批所依据的描述符。执行前再次检查当前注册项的注册 ID、可见性、Schema、风险和执行方式，发现差异时拒绝执行。
 

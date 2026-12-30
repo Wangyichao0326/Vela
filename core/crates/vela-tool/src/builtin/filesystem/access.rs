@@ -309,13 +309,16 @@ impl<'a> Access<'a> {
         vela_protocol::contracts::filesystem::edit_enabled(&self.lease.plan.scope().filter)
     }
 
+    /// Content-addressed version tag for one file within the current run.
+    ///
+    /// The only thing the model can act on is this file's text at this path, so the tag
+    /// hashes exactly that plus the page salt. Metadata-only churn (a `touch`, or an editor
+    /// saving identical bytes through a new inode) must leave an otherwise valid edit valid;
+    /// any byte change hashes differently and fails as `stale_version`.
     pub fn version(&self, node: &Node, text: &str) -> String {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(Sha256::digest(node.path.as_os_str().as_encoded_bytes()));
-        for word in node.stamp.identity.into_iter().chain(node.stamp.times) {
-            hash.update(word.to_le_bytes());
-        }
         hash.update(Sha256::digest(text.as_bytes()));
         hash.update(self.salt);
         let digest = format!("{:x}", hash.finalize());

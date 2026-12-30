@@ -171,6 +171,53 @@ fn stale_file_with_unchanged_match_and_link_aliases_are_rejected() -> TestResult
 }
 
 #[test]
+fn metadata_only_changes_keep_versions_valid_within_a_run() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let ops = fixture(root)?;
+    // Rewriting identical bytes in place bumps mtime and ctime only.
+    fs::write(root.join("a"), "old and old")?;
+    // An editor's atomic save swaps the inode while keeping the same bytes.
+    fs::write(root.join("swap"), "old and old")?;
+    fs::rename(root.join("swap"), root.join("c"))?;
+    let result = execute_plan(&lease(root, &ops)?);
+    assert!(matches!(result, ToolOutcome::Success { .. }), "{result:?}");
+    for name in ["a", "b", "c"] {
+        assert_eq!(fs::read_to_string(root.join(name))?, "PRIVATE and old");
+    }
+    Ok(())
+}
+
+#[test]
+fn content_changes_fail_as_stale_version_with_a_recovery_hint() -> TestResult {
+    for atomic in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let ops = fixture(root)?;
+        if atomic {
+            fs::write(root.join("swap"), "old and NEW")?;
+            fs::rename(root.join("swap"), root.join("b"))?;
+        } else {
+            fs::write(root.join("b"), "old and NEW")?;
+        }
+        let result = execute_plan(&lease(root, &ops)?);
+        let ToolOutcome::Error { message, .. } = &result else {
+            return Err("expected stale_version".into());
+        };
+        assert!(
+            message.contains("stale_version")
+                && message.contains("re-read and retry")
+                && message.contains("All uncommitted")
+                && message.len() <= 128,
+            "{message}"
+        );
+        assert_eq!(fs::read_to_string(root.join("a"))?, "old and old");
+        assert_eq!(fs::read_to_string(root.join("c"))?, "old and old");
+    }
+    Ok(())
+}
+
+#[test]
 fn revoking_after_first_rename_keeps_only_committed_ops_and_cleans_temps() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
