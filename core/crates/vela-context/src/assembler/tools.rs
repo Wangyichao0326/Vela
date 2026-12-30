@@ -103,7 +103,7 @@ fn tool_visible(tool: &ToolDescriptorSummary, filter: &ToolFilter, role: Session
 fn append_manager_tool_hint(schema: &mut ToolSchema) {
     let hint = match schema.name.as_str() {
         "files" => {
-            " In hybrid mode, prefer worker (mode=read_only for surveys, or mode=write when editing follows) for reading and searching; use files directly only for quick verification checks."
+            " In hybrid mode, prefer worker (mode=read_only for surveys, or mode=write when editing follows) for reading and searching. Use files directly for quick scope and verification checks."
         }
         "edit" => {
             " In hybrid mode, prefer worker(mode=\"write\") (or resume an existing agent_id) for file changes; use edit directly only for trivial one-line fixes or fallback when worker gets stuck."

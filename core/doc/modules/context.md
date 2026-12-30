@@ -107,7 +107,7 @@ ContextAssemble (Command)
 ├── working_state: Option<WorkingState>// Latest task progress card passed from Orchestrator
 ├── last_usage: Option<TokenUsage>     // Real usage returned by previous ModelGenerate in this session (for calibration)
 ├── last_usage_seq: Option<u64>        // Latest history seq corresponding to last_usage
-├── is_final_step: bool                // Whether profile.max_steps final step is reached (appends wrap-up notice when true; tool list unchanged)
+├── is_final_step: bool                // The effective final step appends a wrap-up notice and retains native tools
 ├── role: SessionRole                  // Standard | Manager | Worker (selects tool exposure and prompt guidance)
 ├── allow_write: bool                    // Gates runtime extension eligibility (mcp__* / mutating extensions); excluded from PromptKey so read_only <-> write keeps the prompt cache
 └── cancellation: CancellationToken    // Cancellation token bound to the corresponding Run
@@ -180,7 +180,7 @@ Mainstream LLM KV-Caches require an identical contiguous prefix starting from th
 [3. Stable History Baseline]     Compaction summary, protected definitions, and masked history
                                  ▲ history_anchor_msg_index
 [4. Active History Zone]         Ordered user messages, complete steps, tool deltas, and runtime skills
-[5. Final-Step Notice Zone]      Appended only at max_steps to prompt the model to summarize
+[5. Final-Step Notice Zone]      Requests a summary at the run limit or when a worker must report
 ```
 
 - **Logical Breakpoint Decoupling**: `Context` only marks these logical boundaries (`cache_static_prefix` and `history_anchor_msg_index`) in `ModelInput.cache_hints` without knowing underlying API protocols; the Anthropic adapter in [model.md](./model.md#L187) maps them to `cache_control` as needed, while OpenAI and Gemini adapters match prefixes naturally.
@@ -247,7 +247,7 @@ flowchart TD
 
 1. **Malformed `ToolCall` Safe Sanitization**: Per [model.md](./model.md#L159), if a historical `StepRecord` contains `ToolArguments::Malformed { raw, error }`, `Context` automatically wraps its arguments field into a valid JSON object (e.g. `{"_malformed_raw": "...", "_parse_error": "..."}`) when assembling `messages`, paired with the subsequent `InvalidToolArgs` tool result for model self-correction—eliminating upstream `400` errors.
 2. **`Compaction` Anchor Translation**: Translates `Compaction.summary` returned by `Session` into a valid prior-context message understood by the model (such as a leading `User` summary block with an explicit tag), preserving valid role alternation and tool pairing.
-3. **Capability Boundaries and Final-Step Convergence**: Reads `ModelCapabilities` before assembly—if `tool_calling == false`, clears `tools`. When `is_final_step == true`, tools are not hidden; instead, a wrap-up notice is appended to the conversation tail (`[step limit notice] The maximum number of steps for this turn (max_steps) has been reached. Do not call any tools; give your final summary based on the information you already have.`). User messages retain image blocks, estimated at 1 token per 32 × 32 pixel tile (width and height rounded up separately).
+3. **Capabilities and final reports**. Clear `tools` when `tool_calling == false`. When `is_final_step == true`, retain native tool definitions and append a wrap-up notice. Hybrid workers disable hosted search on this step and request a visible report with evidence, coverage and gaps. Read-only workers lower only an explicitly requested effort above `low` to `low` for reporting when explicitly supported, leaving unset, `off`, and `minimal` settings unchanged. For models declaring a context window of at least 65,536 tokens and an output limit above 16,384 tokens, read-only workers request at most 16,384 tokens per generation and respect smaller profile limits. Budget-mode Anthropic requests also preserve output headroom by capping thinking budgets to leave at least a small output reserve (up to 4,096, or a quarter of `max_tokens`). User messages retain image blocks, estimated at one token per 32 × 32 pixel tile (width and height rounded up separately).
 
 ---
 

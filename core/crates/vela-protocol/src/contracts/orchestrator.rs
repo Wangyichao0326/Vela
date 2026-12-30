@@ -184,7 +184,9 @@ impl Event for RunStarted {}
 pub struct StepStarted {
     /// Current one-based step index.
     pub step_index: StepIndex,
-    /// Profile `max_steps` ceiling.
+    /// Effective current step ceiling: `profile.max_steps`, lowered to the investigation budget
+    /// for read-only workers (it can shrink once the budget is reached and increase by one for
+    /// an empty-report recovery request).
     pub max_steps: u32,
 }
 

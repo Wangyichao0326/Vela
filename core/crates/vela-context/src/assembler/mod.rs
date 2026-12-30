@@ -15,7 +15,7 @@ use vela_protocol::contracts::context::{
     AssembleStats, ContextAssemble, ExtensionRoutes, ModelInput, SessionPrompt,
 };
 use vela_protocol::contracts::model::ModelGenerate;
-use vela_protocol::{CacheHints, SystemError};
+use vela_protocol::{CacheHints, ModelCapabilities, ModelOptions, SystemError, ThinkingEffort};
 
 use crate::assembler::compact::{
     CompactionRequestParams, build_compaction_request, plan_compaction_target,
@@ -90,7 +90,7 @@ pub(crate) fn evaluate_and_assemble(
     );
     let mut messages = sanitized.messages;
     if input.request.is_final_step {
-        append_final_note(&mut messages);
+        append_final_note(&mut messages, input.request.role);
     }
     let cache_hints = CacheHints {
         cache_static_prefix: true,
@@ -143,6 +143,38 @@ struct PreparedPrompt {
 /// shared-window models; without the cap that reserve leaves an input budget of zero.
 const MAX_OUTPUT_RESERVE_DIVISOR: u32 = 4;
 
+const WORKER_OUTPUT_LIMIT: u32 = 16_384;
+
+/// Bound individual generations on large-window read-only workers.
+/// Never raise a smaller profile limit or require a larger reserve than the one
+/// used for assembly. Leave the stored profile and compaction options alone.
+fn generation_options(request: &ContextAssemble, caps: &ModelCapabilities) -> ModelOptions {
+    let mut options = request.profile.model_options.clone();
+    if !request.role.is_child() || request.allow_write {
+        return options;
+    }
+    if caps
+        .max_output_tokens
+        .is_some_and(|n| n > WORKER_OUTPUT_LIMIT)
+        && caps
+            .context_window
+            .is_some_and(|n| n / MAX_OUTPUT_RESERVE_DIVISOR >= WORKER_OUTPUT_LIMIT)
+        && options.max_tokens.is_none_or(|n| n > WORKER_OUTPUT_LIMIT)
+    {
+        options.max_tokens = Some(WORKER_OUTPUT_LIMIT);
+    }
+    if request.is_final_step
+        && options
+            .thinking_effort
+            .is_some_and(|e| e > ThinkingEffort::Low)
+        && !caps.thinking.supported_efforts.is_empty()
+        && caps.thinking.allows_request(ThinkingEffort::Low)
+    {
+        options.thinking_effort = Some(ThinkingEffort::Low);
+    }
+    options
+}
+
 fn input_budget(input: &AssemblyJobInput, capabilities: &vela_protocol::ModelCapabilities) -> u32 {
     let context_window = capabilities
         .context_window
@@ -190,9 +222,10 @@ fn finalize_with_budget(
             system_prompt: state.prefix.system_prompt.clone(),
             messages: prepared.messages,
             tools: state.prefix.tools.clone(),
-            allow_hosted_web_search: state.prefix.hosted,
+            allow_hosted_web_search: state.prefix.hosted
+                && !(input.request.role.is_child() && input.request.is_final_step),
             cache_hints: prepared.cache_hints,
-            options: input.request.profile.model_options.clone(),
+            options: generation_options(&input.request, capabilities),
             estimated_input_tokens: prepared.estimated_tokens,
             remaining_input_tokens: u64::from(limits.available)
                 .saturating_sub(prepared.estimated_tokens),
@@ -545,6 +578,107 @@ mod tests {
             role: vela_protocol::SessionRole::Standard,
             allow_write: false,
             cancellation: CancellationToken::new(),
+        }
+    }
+
+    #[test]
+    fn worker_generation_limits_preserve_effort_until_report_and_respect_capabilities() {
+        let mut request = make_request(ToolFilter::All, false);
+        request.role = vela_protocol::SessionRole::Worker;
+        request.profile.model_options.thinking_effort = Some(ThinkingEffort::High);
+        let mut caps = ModelCapabilities {
+            context_window: Some(1_000_000),
+            max_output_tokens: Some(384_000),
+            thinking: vela_protocol::ThinkingCapability {
+                supported: true,
+                supported_efforts: vec![ThinkingEffort::High, ThinkingEffort::Low],
+                default_effort: None,
+            },
+            ..ModelCapabilities::default()
+        };
+        let options = generation_options(&request, &caps);
+        assert_eq!(options.max_tokens, Some(16_384));
+        assert_eq!(options.thinking_effort, Some(ThinkingEffort::High));
+        request.is_final_step = true;
+        let report = generation_options(&request, &caps);
+        assert_eq!(report.thinking_effort, Some(ThinkingEffort::Low));
+        request.allow_write = true;
+        assert_eq!(
+            generation_options(&request, &caps),
+            request.profile.model_options
+        );
+        request.allow_write = false;
+        request.role = vela_protocol::SessionRole::Manager;
+        assert_eq!(
+            generation_options(&request, &caps),
+            request.profile.model_options
+        );
+        request.role = vela_protocol::SessionRole::Worker;
+        caps.thinking.supported_efforts = vec![ThinkingEffort::High];
+        request.profile.model_options.max_tokens = Some(1024);
+        assert_eq!(
+            generation_options(&request, &caps),
+            request.profile.model_options
+        );
+        request.profile.model_options.max_tokens = None;
+        caps.max_output_tokens = Some(4096);
+        assert_eq!(
+            generation_options(&request, &caps),
+            request.profile.model_options
+        );
+    }
+
+    #[test]
+    fn worker_report_effort_only_lowers_explicit_higher_settings() {
+        let mut request = make_request(ToolFilter::All, true);
+        request.role = vela_protocol::SessionRole::Worker;
+        let caps = ModelCapabilities {
+            context_window: Some(1_000_000),
+            max_output_tokens: Some(384_000),
+            thinking_mode: vela_protocol::ThinkingMode::Budget,
+            thinking: vela_protocol::ThinkingCapability {
+                supported: true,
+                supported_efforts: vec![
+                    ThinkingEffort::Off,
+                    ThinkingEffort::Minimal,
+                    ThinkingEffort::Low,
+                    ThinkingEffort::High,
+                    ThinkingEffort::XHigh,
+                    ThinkingEffort::Max,
+                ],
+                default_effort: None,
+            },
+            ..ModelCapabilities::default()
+        };
+
+        request.profile.model_options.max_tokens = Some(1024);
+        request.profile.model_options.thinking_effort = None;
+        let unset = generation_options(&request, &caps);
+        assert_eq!(unset.max_tokens, Some(1024));
+        assert_eq!(unset.thinking_effort, None);
+
+        for effort in [
+            ThinkingEffort::Off,
+            ThinkingEffort::Minimal,
+            ThinkingEffort::Low,
+        ] {
+            request.profile.model_options.thinking_effort = Some(effort);
+            assert_eq!(
+                generation_options(&request, &caps).thinking_effort,
+                Some(effort)
+            );
+        }
+
+        request.profile.model_options.max_tokens = None;
+        for effort in [
+            ThinkingEffort::High,
+            ThinkingEffort::XHigh,
+            ThinkingEffort::Max,
+        ] {
+            request.profile.model_options.thinking_effort = Some(effort);
+            let report = generation_options(&request, &caps);
+            assert_eq!(report.max_tokens, Some(16_384));
+            assert_eq!(report.thinking_effort, Some(ThinkingEffort::Low));
         }
     }
 

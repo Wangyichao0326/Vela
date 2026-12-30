@@ -138,6 +138,7 @@ pub(crate) fn enter_assembling_context(
     }
 
     run.phase = StepPhase::AssemblingContext;
+    run.prepare_step();
     let trace = run.trace_step();
     let is_final_step = run.is_final_step();
 
@@ -145,7 +146,7 @@ pub(crate) fn enter_assembling_context(
         trace.clone(),
         StepStarted {
             step_index: run.step_index,
-            max_steps: run.profile.max_steps,
+            max_steps: run.max_steps(),
         },
     ));
 
@@ -195,7 +196,7 @@ fn handle_context_assemble_reply(
         return;
     }
 
-    let model_input = match flatten_reply(payload) {
+    let mut model_input = match flatten_reply(payload) {
         Ok(input) => input,
         Err(err) => {
             settlement::fail_run(ctx, &run_id, err);
@@ -203,6 +204,12 @@ fn handle_context_assemble_reply(
         }
     };
 
+    // Keep normal report requests cacheable. After an empty reply, take away
+    // tools for just this request without changing the session's saved prefix.
+    if run.retrying_worker_report() {
+        model_input.tools.clear();
+        model_input.allow_hosted_web_search = false;
+    }
     run.headroom = model_input.remaining_input_tokens;
     run.native_tools = model_input.tools.iter().map(|s| s.name.clone()).collect();
     run.extensions = model_input.extensions;
@@ -287,7 +294,7 @@ fn dispatch_model_output(
         return;
     };
     if run.is_final_step() {
-        let max_steps = run.profile.max_steps;
+        let max_steps = run.max_steps();
         settlement::fail_run(ctx, run_id, SystemError::MaxStepsExceeded { max_steps });
         return;
     }
@@ -388,7 +395,7 @@ fn handle_text_only_output(
     run_id: &RunId,
     reply: ModelGenerateReply,
 ) {
-    let intent = match &reply.finish_reason {
+    let mut intent = match &reply.finish_reason {
         FinishReason::Stop => CommitOutcomeIntent::CompleteRun { truncated: false },
         FinishReason::Length => CommitOutcomeIntent::CompleteRun { truncated: true },
         FinishReason::PauseTurn => CommitOutcomeIntent::ContinueNextStep,
@@ -419,11 +426,43 @@ fn handle_text_only_output(
         return;
     };
     if matches!(intent, CommitOutcomeIntent::ContinueNextStep) && run.is_final_step() {
-        let max_steps = run.profile.max_steps;
+        let max_steps = run.max_steps();
         settlement::fail_run(ctx, run_id, SystemError::MaxStepsExceeded { max_steps });
         return;
     }
-    run.last_assistant_text = Some(reply.assistant_message.plain_text());
+    if run.role.is_child()
+        && matches!(intent, CommitOutcomeIntent::CompleteRun { .. })
+        && !reply.assistant_message.has_text()
+    {
+        if !run.retry_empty_worker_report() {
+            // A write worker may already have applied changes before going silent.
+            let message = if run.allow_write {
+                "worker returned no visible report. Coverage is unknown. Changes may already have been applied; inspect the workspace before retrying."
+            } else {
+                "worker returned no visible report. Coverage is unknown."
+            };
+            settlement::fail_run(ctx, run_id, SystemError::model_provider(message));
+            return;
+        }
+        intent = CommitOutcomeIntent::ContinueNextStep;
+    }
+    let mut text = reply.assistant_message.plain_text();
+    if run.role.is_child() && !text.trim().is_empty() {
+        if reply.finish_reason == FinishReason::Length {
+            text.insert_str(
+                0,
+                "[Truncated worker report. Check coverage before relying on it.]\n",
+            );
+        } else if run.retrying_worker_report() {
+            text.insert_str(
+                0,
+                "[Report recovered after an empty reply. Check coverage.]\n",
+            );
+        } else if run.is_final_step() {
+            text.insert_str(0, "[Worker budget reached. Check coverage and any gaps.]\n");
+        }
+    }
+    run.last_assistant_text = Some(text);
     let record = StepRecord {
         run_id: run.run_id.clone(),
         step_index: run.step_index,

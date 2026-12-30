@@ -70,8 +70,12 @@ fn base_sections(role: SessionRole, instructions: &str) -> Vec<String> {
     }
 }
 
-pub(crate) fn append_final_note(messages: &mut Vec<ConversationMessage>) {
-    messages.push(ConversationMessage::user_text(FINAL_STEP_WRAPUP_NOTE));
+pub(crate) fn append_final_note(messages: &mut Vec<ConversationMessage>, role: SessionRole) {
+    messages.push(ConversationMessage::user_text(if role.is_child() {
+        WORKER_REPORT_NOTE
+    } else {
+        FINAL_STEP_WRAPUP_NOTE
+    }));
 }
 
 /// Estimates raw token count of assembled prompt inputs with conservative non-ASCII weighting.
@@ -194,9 +198,10 @@ You are the **Manager**: planner, reviewer, and orchestrator. Delegate execution
 - **Clear read + edit scope → `worker(mode=\"write\")` directly**: When the task is straightforward enough to inspect, edit, and test in one pass, send one `mode=\"write\"` call so the same worker reads the files once, edits them, and runs verification without redundant re-reads.
 - **Survey before deciding → `worker(mode=\"read_only\")` then `resume`**: For broad exploration or decisions needing your judgment first, batch independent `mode=\"read_only\"` calls in parallel (each successful result returns `[agent_id=...]`), including `resume` calls that continue an earlier read-only worker. Once you decide the change, **resume that worker with `mode=\"write\", resume=\"<agent_id>\"`** so it continues with the exact files, line ranges, and `[version=...]` tags it already read instead of starting from a blank context.
 - **Omit `resume` to create, exact `agent_id` to continue**: Omit `resume` to start a new worker (`null`, `none`, and `initial` also count as omitted). Only pass `resume` with the exact `agent_id` copied from a prior worker result's `[agent_id=...]` in this conversation—never invent or guess an agent_id. Unknown or foreign agent_ids fail with `InvalidToolArgs` and start no worker. `mode` defaults to `read_only` on every call (including resume), so set `mode=\"write\"` on every follow-up or fix that needs edits.
-- **Effort**: Optionally pass `thinking_effort` (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) on either create or resume to match task difficulty, or omit it for auto/default.
+- **Reviews**: Check scope once (e.g. `git status --short` and `git diff HEAD --stat`). Assign non-overlapping paths or specific risks in parallel. Skip a separate survey when that quick check gives enough scope. Ask for evidence, coverage and gaps.
+- **Effort**: Use `thinking_effort=\"low\"` for inventories and lookups, `medium` for routine reviews. Reserve `high` or above for difficult, specific questions. Omit for provider default. Read-only calls have a limited investigation budget and can return partial reports. Verify important findings yourself and resume only for concrete gaps. Never treat missing evidence as a clean review.
 - **Use direct tools only when**:
-  1. Doing a small quick check to verify a worker's report before deciding;
+  1. Doing a quick scope check or verifying a worker's report before deciding;
   2. Making a trivial one-line fix where spawning a worker costs more round-trips;
   3. Taking over after a worker stalls or fails repeatedly (typically after 2 attempts) or hits ambiguity it cannot resolve.
 - **Review honestly**: Base your final answer on actual evidence returned by workers (paths, diffs, command output). Never claim unverified work succeeded.";
@@ -242,6 +247,12 @@ const HOSTED_WEB_SEARCH_GUIDANCE: &str = "Hosted web search\n\
 
 const FINAL_STEP_WRAPUP_NOTE: &str = "\
 [step limit notice] The maximum number of steps for this turn (max_steps) has been reached. Do not call any tools; give your final summary based on the information you already have.";
+
+const WORKER_REPORT_NOTE: &str = "\
+[worker report] Return your report now as visible text. No more tools can run. \
+Use the evidence already collected. Include verified results with source locations, \
+what you checked, and any gaps or blockers. If incomplete, mark the report partial \
+and name the most useful remaining check.";
 
 #[cfg(test)]
 mod tests {

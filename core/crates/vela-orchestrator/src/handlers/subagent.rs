@@ -23,7 +23,7 @@ use crate::handlers::{settlement, step, tool_exec};
 use crate::run::RunState;
 use crate::run::phase::{ChildTaskState, ExecutingToolsState, PendingSubAgent, StepPhase};
 use crate::run::settlement::{build_child_completion_result, prefix_worker_agent_id};
-use crate::run::state::TerminalIntent;
+use crate::run::state::{TerminalIntent, WorkerBudget};
 use crate::run::subagent::{
     DelegationCall, synthesize_restricted_subagent_profile, synthesize_worker_profile,
 };
@@ -632,6 +632,7 @@ struct ChildSpec {
     task: String,
     role: SessionRole,
     allow_write: bool,
+    worker_budget: Option<WorkerBudget>,
     profile: ProfileSnapshot,
     policy_mode: vela_protocol::PolicyMode,
     policy_mode_limit: Option<vela_protocol::PolicyMode>,
@@ -665,6 +666,7 @@ fn build_child_run_state(
         parent_link: Some((parent.run_id.clone(), spec.slot_idx)),
         role: spec.role,
         allow_write: spec.allow_write,
+        worker_budget: spec.worker_budget,
         hybrid: HybridSnapshot::default(),
         profile: spec.profile,
         policy_mode: spec.policy_mode,
@@ -773,6 +775,8 @@ fn build_and_register_child_run(
             task: launch.task,
             role: launch.role,
             allow_write,
+            worker_budget: (launch.role == SessionRole::Worker && !allow_write)
+                .then(|| WorkerBudget::read_only(launch.thinking_effort)),
             profile,
             policy_mode,
             policy_mode_limit,

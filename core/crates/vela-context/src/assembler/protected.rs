@@ -30,7 +30,7 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
         .into_owned();
     let key = PromptKey {
         // Bump when static tool guidance changes so persisted sessions receive the new prompt.
-        version: 8,
+        version: 9,
         platform: std::env::consts::OS.into(),
         profile: profile.profile_id.clone(),
         model: profile.model_id.clone(),

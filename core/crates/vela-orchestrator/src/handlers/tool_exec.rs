@@ -810,7 +810,7 @@ fn advance_after_commit(
         return;
     }
     let Some(next_step) = run.step_index.next() else {
-        let max_steps = run.profile.max_steps;
+        let max_steps = run.max_steps();
         settlement::fail_run(ctx, run_id, SystemError::MaxStepsExceeded { max_steps });
         return;
     };

@@ -314,6 +314,7 @@ fn promote_and_launch_run(
         parent_link: None,
         role,
         allow_write: false,
+        worker_budget: None,
         hybrid,
         policy_mode: cmd
             .policy_mode

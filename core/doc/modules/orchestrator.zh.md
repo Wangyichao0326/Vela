@@ -24,7 +24,7 @@
   1. **会话串行门禁**：维护活跃会话锁表，确保同一 `session_id` 在同一时刻最多运行一个活跃 `Run`，不同会话天然并发。
   2. **显式 Step 状态机推进**：按“输入落盘 → 上下文组装 → 模型推理 →（若有工具）分流（普通工具整批审批后串行执行；只读 `worker` / `delegate_task` 委托（全新或续聊）免审免 `Tool` 直接并行派生子 Run，带 `mode = "write"` 的 `worker` 进入串行队列）→ 原子提交 Step”推进单轮循环。
   3. **Run 级配置冻结与优先级解析**：在启动阶段按 `RunStart.profile_id` > `SessionMeta.default_profile_id` > `Config.core.default_profile` 顺序解析并冻结 `ProfileSnapshot`。
-  4. **步数熔断**：强制执行 `ProfileSnapshot.max_steps` 硬上限；不设 Run 级墙钟总超时，长任务可持续推进直至模型不再请求工具或 `max_steps` 用尽。
+  4. **步数上限**。所有 Run 受 `ProfileSnapshot.max_steps` 约束。混合模式的只读 Worker 还会在步与步之间检查调查预算，预留最后一步返回报告。
   5. **中途取消与历史合法性收口**：优先响应 `RunCancel` / `Shutdown`，按“是否已产生工具副作用”边界决定丢弃半步或补齐取消态 `StepRecord` 落盘，并向并行在途的所有子 Run 级联取消，随后释放会话锁。
   6. **轻量任务进度卡维护**：按 `run_id` 在内存中维护轻量化 `WorkingState`，随每步结果更新后传入下一步 `ContextAssemble`。
 - **不负责**：
@@ -174,7 +174,7 @@ RunCancel (Command，优先通道)
 |---|---|---|
 | **`RunStarted`** | `session_id`, `root_session_id`, `run_id`, `parent_run_id`, `parent_tool_call_id`, `profile_id` | 子 Run 的 `parent_tool_call_id` 指向发起委派的父工具调用，普通 Run 留空 |
 | **`ToolStarted` / `ToolFinished`** | `tool_call_id`, `tool_name`, 参数或结果摘要 | 每个委派调用（`delegate_task` / `worker`）在父 Step 进入工具执行阶段时广播开始事件，结果确定时单独广播结束事件。工作区调用在审批通过、进入执行时广播开始事件，调度器在最终结果确定后广播结束事件。预检拒绝和未派发的取消只广播结束事件 |
-| **`StepStarted`** | `step_index: u32`, `max_steps: u32` | 每步发起 `ContextAssemble` 前广播，便于前端展示步数进度（如 `第 3/20 步`） |
+| **`StepStarted`** | `step_index: u32`, `max_steps: u32` | 每步发起 `ContextAssemble` 前广播，便于前端展示步数进度（如 `第 3/20 步`）。`max_steps` 为当前生效上限：只读 worker 取 `profile.max_steps` 与调查预算的较小值，达到调查预算后可能缩小，空报告补报时可能加一 |
 | **`StepFinished`** | `step_index: u32`, `has_tool_calls: bool`, `usage: TokenUsage`, `status: Complete \| Cancelled` | 当前 `StepRecord` 最终定稿（`Complete` / `Cancelled`）落盘成功后广播（`InProgress` 不广播） |
 | **`RunFinished`** | `outcome: RunOutcome::Completed { total_steps, total_usage, finish_reason, truncated }` | 模型返回合法结束文本且提交 `Session` 及 `SessionFinishRun` 成功后广播（`truncated = true` 表示因 `FinishReason::Length` 截断收尾；若为子 Run，同时在 `Orchestrator` 内存直接将最终文本写回父 Run 并唤醒推进） |
 | **`RunFailed`** | `outcome: RunOutcome::Failed { error: SystemError, total_steps }` | 遭遇任意 Tier 2 `SystemError`（含 `MaxStepsExceeded`）并安全释放锁后广播 |
@@ -240,14 +240,16 @@ StepPhase
 
 关键流转规则：
 1. **步数上限（`max_steps`）与 `FinishReason` 终态判定**：
-   - `StepIndex` 统一从 `1` 开始；`profile.max_steps` 定义单轮 `Run` 允许执行的**最大模型推理步数**（`1..=max_steps`）。进入最后一步（`step_index == profile.max_steps`）前，向 `ContextAssemble` 传入 `is_final_step = true`，在尾部注入收尾提示以引导模型直接总结回复；该步保持原生工具列表和托管搜索配置，仍返回 `tool_calls` 时按 `MaxStepsExceeded` 收口。
+   - `StepIndex` 从 `1` 开始。每轮 `Run` 最多执行 `profile.max_steps` 步。进入实际末步时向 `ContextAssemble` 传入 `is_final_step = true`。末步保留原生工具列表以复用缓存，但不会执行新的工具调用。
+   - 混合模式的只读 `worker` 每次新建或 `resume` 都有独立的调查预算。默认最多调查 12 步、90 秒或累计输出 12,288 token。Manager 明确请求 `high`、`xhigh` 或 `max` 时，预算增至 24 步、180 秒或 24,576 token。档位取自请求值，模型实际推理档位仍按能力调整。任一阈值达到后，下一步只汇报已核实的证据和遗漏范围。父 Profile 设置了更小上限时，在该上限内预留汇报步。时间和 token 在步间检查，包含推理 token，正在运行的模型请求和工具可以完成，汇报另需时间。写模式和旧版 `delegate_task` 沿用原步数上限。
+   - 混合 Worker 返回空白正文（包括仅有推理内容的 `Stop` 或 `Length`）时，若 `profile.max_steps` 还有余量，提交该步后只再请求一次纯文本报告。补报请求不携带工具定义，已保存的静态前缀保持不变。无剩余步数或补报仍无正文时，返回带 `agent_id` 的 `SubAgentFailed`。写模式 Worker 的该消息还会提醒改动可能已经生效，重试前应先检查工作区。预算触发、补报或截断的报告会提醒 Manager 核对覆盖范围，必要时用同一 `agent_id` 针对遗漏点续查。
    - 收到 `ModelGenerateReply` 后，先累加 `total_usage` 并记录本步 `usage`，再按 **`finish_reason` × `tool_calls`** 分派：
      - **`FinishReason::PauseTurn`（无 `tool_calls`）** 表示托管工具需要续跑。提交当前助手消息和原生回放内容，再进入下一步，不触发本地工具。续跑计入 `max_steps`，最终步骤关闭托管搜索。
      - **`FinishReason::Stop`（无 `tool_calls`）**：构造纯文本 `StepRecord(Complete)`，进入 `CommittingStep { is_final: true, truncated: false }`，落盘并调 `SessionFinishRun` 后发布 `StepFinished` 与 `RunFinished` 并释放锁。
      - **`FinishReason::Length`（无 `tool_calls`）**：表示输出被长度上限截断但已无待执行工具。**不丢弃已生成的半截文本**，将其落盘为 `StepRecord(Complete)` 并以 **`RunOutcome::Completed { truncated: true, finish_reason: Length, .. }` 正常收口发布 `RunFinished`**，由前端明确提示“回复因达到长度上限已截断，可输入继续”。
      - **`FinishReason::ContentFilter` 或 `FinishReason::Other(_)`（无可用正常工具调用）**：**绝不记为完成**，丢弃未落盘的半截草稿（保留上一合法 Step 边界），直接按 `SystemError::ModelProviderError` 终止、调 `SessionFinishRun` 并释放锁发布 `RunFailed`。
      - **`FinishReason::ToolCalls` 但 `tool_calls` 为空**：视为上游协议异常，按 `SystemError::ModelProviderError` 终止发布 `RunFailed`。
-     - **存在 `tool_calls`（`ToolCalls` / `Stop` / `Length` 截断参数）**：检查当前 `step_index >= profile.max_steps`：
+     - **存在 `tool_calls`（`ToolCalls` / `Stop` / `Length` 截断参数）** 时检查当前步是否已达实际步数上限。
        - **已达上限**：**不再送审也不执行这批工具**，避免产生无法交回模型收尾的半截副作用，直接以 `SystemError::MaxStepsExceeded` 终止本轮（保留上一完整合法 Step 边界），调 `SessionFinishRun`、释放锁并发布 `RunFailed`。
        - **未达上限**：将 `tool_calls` 中的**普通工具**（经 `PolicyCheck` 整批审批）、**工作区计划调用**（`files` / `edit`，由文件系统预检流水线授权）与**内建委派调用**（只读 `worker`（全新或续聊）/ `delegate_task` 并行，带 `mode = "write"` 的 `worker` 串行）分流：
          - 若存在普通工具：进入 `CheckingPolicy`（允许人工无限等待审批），仅携带普通工具子集向 `Policy` 发送整批 `PolicyCheck`；

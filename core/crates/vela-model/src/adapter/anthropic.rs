@@ -249,6 +249,8 @@ fn cache_breakpoint(block: &mut Value) {
 }
 
 const DEFAULT_MAX_TOKENS: u32 = 8192;
+const MIN_THINKING_BUDGET: u32 = 1024;
+const MAX_OUTPUT_HEADROOM: u32 = 4096;
 
 const fn thinking_params(effort: ThinkingEffort) -> (&'static str, u32) {
     match effort {
@@ -293,14 +295,17 @@ fn encode_thinking(
     let (level, budget) = thinking_params(effort);
     let mode = ctx.capabilities.thinking_mode;
     if matches!(mode, ThinkingMode::Budget | ThinkingMode::InterleavedBudget) {
-        if max_tokens <= 1024 {
+        if max_tokens <= MIN_THINKING_BUDGET {
             return Err(SystemError::model_provider_for(
                 ctx.provider_name,
                 "Claude extended thinking requires max_tokens greater than 1024",
             ));
         }
-        body["thinking"] =
-            json!({ "type": "enabled", "budget_tokens": budget.min(max_tokens - 1) });
+        let headroom = MAX_OUTPUT_HEADROOM.min(max_tokens / 4);
+        let budget = budget
+            .min(max_tokens.saturating_sub(headroom))
+            .max(MIN_THINKING_BUDGET);
+        body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
         if !req.tools.is_empty() && mode == ThinkingMode::InterleavedBudget {
             headers.push((
                 "anthropic-beta".into(),
@@ -492,22 +497,100 @@ mod tests {
         let adapter = AnthropicAdapter {
             hosted_search: false,
         };
-        let caps = ModelCapabilities {
-            thinking_mode: ThinkingMode::InterleavedBudget,
-            max_output_tokens: Some(20_000),
-            ..ModelCapabilities::default()
-        };
-        let ctx = test_ctx(&caps);
-        let mut req = base_req(ModelVisibility::UserFacing, None);
-        req.options.thinking_effort = Some(ThinkingEffort::Max);
-        let body = adapter.encode_request(&ctx, &req)?.body;
-        assert_eq!(body["max_tokens"], 20_000);
-        assert_eq!(body["thinking"]["budget_tokens"], 19_999);
+        for mode in [ThinkingMode::Budget, ThinkingMode::InterleavedBudget] {
+            let caps = ModelCapabilities {
+                thinking_mode: mode,
+                max_output_tokens: Some(20_000),
+                ..ModelCapabilities::default()
+            };
+            let ctx = test_ctx(&caps);
+            let mut req = base_req(ModelVisibility::UserFacing, None);
+            req.options.thinking_effort = Some(ThinkingEffort::Max);
+            let body = adapter.encode_request(&ctx, &req)?.body;
+            assert_eq!(body["max_tokens"], 20_000);
+            assert_eq!(body["thinking"]["budget_tokens"], 15_904);
 
-        req.options.max_tokens = Some(4096);
-        let body = adapter.encode_request(&ctx, &req)?.body;
-        assert_eq!(body["max_tokens"], 4096);
-        assert_eq!(body["thinking"]["budget_tokens"], 4095);
+            req.options.max_tokens = Some(4096);
+            let body = adapter.encode_request(&ctx, &req)?.body;
+            assert_eq!(body["max_tokens"], 4096);
+            assert_eq!(body["thinking"]["budget_tokens"], 3072);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn budget_mode_capped_outputs_preserve_headroom() -> Result<(), Box<dyn std::error::Error>> {
+        let adapter = AnthropicAdapter {
+            hosted_search: false,
+        };
+        for mode in [ThinkingMode::Budget, ThinkingMode::InterleavedBudget] {
+            let caps = ModelCapabilities {
+                thinking_mode: mode,
+                max_output_tokens: Some(384_000),
+                ..ModelCapabilities::default()
+            };
+            let ctx = test_ctx(&caps);
+            for effort in [
+                ThinkingEffort::High,
+                ThinkingEffort::XHigh,
+                ThinkingEffort::Max,
+            ] {
+                let mut req = base_req(ModelVisibility::UserFacing, None);
+                req.options.thinking_effort = Some(effort);
+                req.options.max_tokens = Some(16_384);
+                let body = adapter.encode_request(&ctx, &req)?.body;
+                assert_eq!(body["max_tokens"], 16_384);
+                assert_eq!(body["thinking"]["budget_tokens"], 12_288);
+            }
+
+            let mut req = base_req(ModelVisibility::UserFacing, None);
+            req.options.thinking_effort = Some(ThinkingEffort::Low);
+            req.options.max_tokens = Some(16_384);
+            let body = adapter.encode_request(&ctx, &req)?.body;
+            assert_eq!(body["thinking"]["budget_tokens"], 2048);
+
+            req.options.thinking_effort = Some(ThinkingEffort::Max);
+            req.options.max_tokens = Some(1025);
+            let body = adapter.encode_request(&ctx, &req)?.body;
+            assert_eq!(body["max_tokens"], 1025);
+            assert_eq!(body["thinking"]["budget_tokens"], MIN_THINKING_BUDGET);
+
+            req.options.thinking_effort = None;
+            req.options.max_tokens = Some(1024);
+            let body = adapter.encode_request(&ctx, &req)?.body;
+            assert_eq!(body["max_tokens"], 1024);
+            assert!(body.get("thinking").is_none());
+
+            req.options.thinking_effort = Some(ThinkingEffort::Low);
+            assert!(adapter.encode_request(&ctx, &req).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn already_fitting_budget_is_unchanged() -> Result<(), Box<dyn std::error::Error>> {
+        let adapter = AnthropicAdapter {
+            hosted_search: false,
+        };
+        for mode in [ThinkingMode::Budget, ThinkingMode::InterleavedBudget] {
+            let caps = ModelCapabilities {
+                thinking_mode: mode,
+                max_output_tokens: Some(384_000),
+                ..ModelCapabilities::default()
+            };
+            let ctx = test_ctx(&caps);
+            for (effort, budget) in [
+                (ThinkingEffort::Minimal, 1024),
+                (ThinkingEffort::Low, 2048),
+                (ThinkingEffort::Medium, 8192),
+            ] {
+                let mut req = base_req(ModelVisibility::UserFacing, None);
+                req.options.thinking_effort = Some(effort);
+                req.options.max_tokens = Some(16_384);
+                let body = adapter.encode_request(&ctx, &req)?.body;
+                assert_eq!(body["thinking"]["budget_tokens"], budget);
+            }
+        }
         Ok(())
     }
 

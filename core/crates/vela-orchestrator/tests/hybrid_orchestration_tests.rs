@@ -119,6 +119,7 @@ struct HybridMock {
     profile: ProfileSnapshot,
     model_queues: Mutex<HashMap<String, VecDeque<ModelGenerateReply>>>,
     context_seen: Mutex<Vec<(String, SessionRole, bool)>>,
+    worker_final_steps: Mutex<Vec<bool>>,
     model_seen: Mutex<Vec<(String, String, Option<ThinkingEffort>)>>,
     order_log: Mutex<Vec<String>>,
     committed: Mutex<HashMap<String, Vec<StepRecord>>>,
@@ -138,6 +139,7 @@ impl HybridMock {
             profile: default_profile(),
             model_queues: Mutex::new(HashMap::new()),
             context_seen: Mutex::new(Vec::new()),
+            worker_final_steps: Mutex::new(Vec::new()),
             model_seen: Mutex::new(Vec::new()),
             order_log: Mutex::new(Vec::new()),
             committed: Mutex::new(HashMap::new()),
@@ -339,6 +341,12 @@ fn reg_support_mocks(
         .register_command::<ContextAssemble>(mod_id, mb.clone(), DeliveryLane::Normal)
         .unwrap_or_else(|e| unreachable!("{e}"));
     table.on_command::<ContextAssemble>(op, move |_ctx, req, r| {
+        if req.payload.role == SessionRole::Worker {
+            e.worker_final_steps
+                .lock()
+                .unwrap_or_else(|e| unreachable!("{e}"))
+                .push(req.payload.is_final_step);
+        }
         e.context_seen
             .lock()
             .unwrap_or_else(|e| unreachable!("{e}"))
@@ -419,7 +427,11 @@ fn reg_model_and_tool_mocks(
         e.order_log
             .lock()
             .unwrap_or_else(|e| unreachable!("{e}"))
-            .push(format!("model:{s}"));
+            .push(if s.starts_with("child-") && req.payload.tools.is_empty() {
+                format!("report-only:{s}")
+            } else {
+                format!("model:{s}")
+            });
         let next = e
             .model_queues
             .lock()
@@ -999,6 +1011,253 @@ fn assert_no_worker_resume_load(env: &HybridMock) {
         loaded.iter().all(|id| id == "root"),
         "placeholder resume must never trigger SessionLoad, got {loaded:?}"
     );
+}
+
+#[test]
+fn worker_budget_wraps_up_after_tools_and_resets_on_resume() -> TestResult {
+    let env = HybridMock::new();
+    env.seed_sessions(&["root"]);
+    let delegate = |id, args| {
+        reply(
+            "",
+            vec![call(id, WORKER_TOOL, args)],
+            FinishReason::ToolCalls,
+        )
+    };
+    env.queue(
+        "root",
+        vec![
+            delegate("scan", json!({"task":"survey"})),
+            delegate(
+                "deep",
+                json!({"task":"verify", "resume":"child-1","thinking_effort":"high"}),
+            ),
+            delegate(
+                "write",
+                json!({"task":"fix", "resume":"child-1","mode":"write"}),
+            ),
+            reply("done", vec![], FinishReason::Stop),
+        ],
+    );
+    let investigate = |id, tokens| {
+        let mut response = reply(
+            "",
+            vec![call(id, "mock_after", json!({}))],
+            FinishReason::ToolCalls,
+        );
+        response.usage.output_tokens = tokens;
+        response
+    };
+    env.queue(
+        "child-1",
+        vec![
+            investigate("first", 12_288),
+            reply("partial evidence", vec![], FinishReason::Stop),
+            investigate("second", 12_288),
+            investigate("third", 12_288),
+            reply("reviewed", vec![], FinishReason::Stop),
+            investigate("fourth", 25_000),
+            reply("fixed", vec![], FinishReason::Stop),
+        ],
+    );
+    let (bus, mut runtime, rx) = start_harness(&env, hybrid_snapshot())?;
+    start_run(&bus, "root")?;
+    wait_finished(&rx, "root")?;
+    assert_eq!(
+        *env.worker_final_steps
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}")),
+        [false, true, false, false, true, false, false]
+    );
+    assert!(tool_outcome_matches(&env, "root", "scan", |o| matches!(
+        o, ToolOutcome::Success { content, .. }
+        if content.starts_with("[agent_id=child-1]\n[Worker budget reached")
+            && content.ends_with("partial evidence")
+    )));
+    assert!(tool_outcome_matches(&env, "root", "write", |o| matches!(
+        o, ToolOutcome::Success { content, .. } if content == "[agent_id=child-1]\nfixed"
+    )));
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+#[test]
+fn worker_report_cannot_dispatch_another_tool_batch() -> TestResult {
+    let env = HybridMock::new();
+    let mut ask = reply(
+        "",
+        vec![call("late", "mock_after", json!({}))],
+        FinishReason::ToolCalls,
+    );
+    ask.usage.output_tokens = 12_288;
+    env.queue("child-1", vec![ask.clone(), ask]);
+    let mut runtime = run_root_worker_calls(
+        &env,
+        vec![call("scan", WORKER_TOOL, json!({"task":"survey"}))],
+    )?;
+    assert!(tool_outcome_matches(&env, "root", "scan", |o| matches!(
+        o, ToolOutcome::Error { code: ModelErrorCode::SubAgentFailed, message, .. }
+        if message.starts_with("[agent_id=child-1]\n")
+    )));
+    assert_eq!(
+        env.order_log
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .iter()
+            .filter(|entry| entry.as_str() == "tool:mock_after")
+            .count(),
+        1
+    );
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+#[test]
+fn empty_budget_report_can_recover_only_within_profile_limit() -> TestResult {
+    for max_steps in [2, 3] {
+        let mut env = HybridMock::new();
+        Arc::get_mut(&mut env)
+            .ok_or("shared mock")?
+            .profile
+            .max_steps = max_steps;
+        let mut inspect = reply(
+            "",
+            vec![call("inspect", "mock_after", json!({}))],
+            FinishReason::ToolCalls,
+        );
+        inspect.usage.output_tokens = 12_288;
+        env.queue(
+            "child-1",
+            vec![
+                inspect,
+                reply("", vec![], FinishReason::Length),
+                reply("recovered", vec![], FinishReason::Stop),
+            ],
+        );
+        let mut runtime = run_root_worker_calls(
+            &env,
+            vec![call("scan", WORKER_TOOL, json!({"task":"survey"}))],
+        )?;
+        let can_retry = max_steps == 3;
+        assert_eq!(
+            env.order_log
+                .lock()
+                .unwrap_or_else(|e| unreachable!("{e}"))
+                .iter()
+                .any(|line| line == "report-only:child-1"),
+            can_retry,
+        );
+        assert!(tool_outcome_matches(&env, "root", "scan", |o| match o {
+            ToolOutcome::Success { content, .. } => can_retry && content.ends_with("recovered"),
+            ToolOutcome::Error { code, .. } =>
+                !can_retry && *code == ModelErrorCode::SubAgentFailed,
+        }));
+        let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+#[test]
+fn thinking_only_worker_gets_one_report_attempt_and_never_leaks_reasoning() -> TestResult {
+    for recovered in [true, false] {
+        let env = HybridMock::new();
+        let mut empty = reply("", vec![], FinishReason::Stop);
+        empty.assistant_message.parts = vec![ContentPart::Thinking {
+            text: "private reasoning".into(),
+            signature: None,
+        }];
+        let report = if recovered {
+            reply("evidence", vec![], FinishReason::Stop)
+        } else {
+            reply(" \n", vec![], FinishReason::Length)
+        };
+        env.queue("child-1", vec![empty, report]);
+        let mut runtime = run_root_worker_calls(
+            &env,
+            vec![call("scan", WORKER_TOOL, json!({"task":"survey"}))],
+        )?;
+        assert_eq!(
+            *env.worker_final_steps
+                .lock()
+                .unwrap_or_else(|e| unreachable!("{e}")),
+            [false, true]
+        );
+        assert!(tool_outcome_matches(&env, "root", "scan", |o| match o {
+            ToolOutcome::Success { content, .. } =>
+                recovered
+                    && content.starts_with("[agent_id=child-1]\n")
+                    && content.ends_with("evidence")
+                    && !content.contains("private reasoning"),
+            ToolOutcome::Error { code, message, .. } =>
+                !recovered
+                    && *code == ModelErrorCode::SubAgentFailed
+                    && message.starts_with("[agent_id=child-1]\n")
+                    && message.contains("no visible report")
+                    && !message.contains("may already have been applied")
+                    && !message.contains("private reasoning"),
+        }));
+        let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+#[test]
+fn write_worker_empty_report_warns_that_changes_may_already_be_applied() -> TestResult {
+    let env = HybridMock::new();
+    env.queue(
+        "child-1",
+        vec![
+            reply(
+                "",
+                vec![call("rw-push", "mcp__repo__push", json!({}))],
+                FinishReason::ToolCalls,
+            ),
+            reply("", vec![], FinishReason::Stop),
+            reply("", vec![], FinishReason::Stop),
+        ],
+    );
+    let mut runtime = run_root_worker_calls(
+        &env,
+        vec![call(
+            "scan",
+            WORKER_TOOL,
+            json!({"task": "fix", "mode": "write"}),
+        )],
+    )?;
+    assert!(tool_outcome_matches(
+        &env,
+        "child-1",
+        "rw-push",
+        |o| matches!(o, ToolOutcome::Success { .. })
+    ));
+    assert!(tool_outcome_matches(&env, "root", "scan", |o| matches!(
+        o,
+        ToolOutcome::Error { code: ModelErrorCode::SubAgentFailed, message, .. }
+        if message.starts_with("[agent_id=child-1]\n")
+            && message.contains("no visible report")
+            && message.contains("may already have been applied")
+            && message.contains("inspect the workspace before retrying")
+    )));
+    let order = env.order_log.lock().unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        order
+            .iter()
+            .filter(|line| line.as_str() == "tool:mcp__repo__push")
+            .count(),
+        1,
+        "the completed write must not be re-executed: {order:?}"
+    );
+    assert_eq!(
+        order
+            .iter()
+            .filter(|line| line.as_str() == "report-only:child-1")
+            .count(),
+        1,
+        "exactly one report-only retry is attempted: {order:?}"
+    );
+    drop(order);
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
 }
 
 #[test]

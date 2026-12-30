@@ -107,7 +107,7 @@ ContextAssemble (Command)
 ├── working_state: Option<WorkingState>// 由 Orchestrator 传入的最新任务进度卡
 ├── last_usage: Option<TokenUsage>     // 本会话上一次 ModelGenerate 返回的真实用量（用于校准）
 ├── last_usage_seq: Option<u64>        // 上一次统计所对应的最新历史 seq
-├── is_final_step: bool                // 是否已到达 profile.max_steps 末步（为 true 时在尾部附注收尾提示，工具列表不变）
+├── is_final_step: bool                // 实际末步在尾部附加收尾提示，保留原生工具列表
 ├── role: SessionRole                  // Standard | Manager | Worker（决定工具可见性与提示词引导）
 ├── allow_write: bool                    // 仅控制运行期扩展资格（mcp__* 与非只读扩展）；不进入 PromptKey，保证 read_only <-> write 不破坏前缀缓存
 └── cancellation: CancellationToken    // 绑定对应 Run 的取消令牌
@@ -180,7 +180,7 @@ ModelInput
 [3. 历史稳定基线区]      摘要、受保护的定义和遮罩历史
                          ▲ history_anchor_msg_index
 [4. 活跃历史区]          按序追加的用户消息、完整步骤、工具变更与运行期技能
-[5. 末步附注区]          仅达到步数上限时提示模型总结
+[5. 末步附注区]          达到运行上限或 Worker 需要汇报时提示模型总结
 ```
 
 - **逻辑断点解耦**：`Context` 仅在 `ModelInput.cache_hints` 中标出上述逻辑边界（`cache_static_prefix` 与 `history_anchor_msg_index`），不感知底层 API 协议；由 [model.md](./model.zh.md#L187) 的 Anthropic 适配器按需映射为 `cache_control`，OpenAI 与 Gemini 适配器自然匹配前缀即可。
@@ -247,7 +247,7 @@ flowchart TD
 
 1. **畸形 `ToolCall` 安全清洗**：按 [model.md](./model.zh.md#L159) 约定，若历史 `StepRecord` 中存在 `ToolArguments::Malformed { raw, error }`，组装 `messages` 时自动将其参数字段包装为合法 JSON 对象（如 `{"_malformed_raw": "...", "_parse_error": "..."}`），并配合后随的 `InvalidToolArgs` 工具结果交给模型自纠，杜绝上游 API 返回 `400`。
 2. **`Compaction` 锚点转译**：将 `Session` 返回的 `Compaction.summary` 转译为模型可理解的合法前情上下文消息（如带明确标签的前导 `User` 摘要块），保证消息角色交替与工具配对合法。
-3. **能力边界与末步收敛适配**：装配前读取 `ModelCapabilities`——若 `tool_calling == false`，自动置空 `tools`。当前步 `is_final_step == true` 时不隐藏工具，仅在对话尾部附注收尾提示（`[step limit notice] The maximum number of steps for this turn (max_steps) has been reached. Do not call any tools; give your final summary based on the information you already have.`）。用户消息保留图片块，每个 32 × 32 像素的图块按一个 token 估算，宽高分别向上取整。
+3. **能力边界与末步汇报**。若 `tool_calling == false`，清空 `tools`。当 `is_final_step == true` 时，保留原生工具定义，在对话尾部提示模型总结。混合 Worker 末步关闭托管搜索，要求返回可见的证据、覆盖范围和待查事项。只读 Worker 在模型明确支持 `low` 时，仅将显式高于 `low` 的末步推理降至该档，未设置、`off`、`minimal` 保持不变。对于声明上下文窗口至少 65,536 token 且最大输出超过 16,384 token 的模型，只读 Worker 单次生成最多请求 16,384 token，保留更小的 Profile 上限。Anthropic 的 Budget 模式请求也会限制 thinking 预算，至少保留少量输出余量（最多 4,096，或 `max_tokens` 的四分之一）。用户消息保留图片块，每个 32 × 32 像素的图块按一个 token 估算，宽高分别向上取整。
 
 ---
 
