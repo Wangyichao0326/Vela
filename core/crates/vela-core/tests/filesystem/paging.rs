@@ -303,7 +303,7 @@ fn full_auto_accepts_plain_and_verbatim_windows_workspaces() -> TestResult {
         let page = d.read()?;
         assert!(page[0].contains("[ops[0] root] ok\ndoc/"), "{page:?}");
         assert_eq!(
-            page[0].matches("doc/notes.md:1: needle").count(),
+            page[0].matches("doc/notes.md\n1: needle").count(),
             2,
             "{page:?}"
         );
@@ -359,8 +359,8 @@ fn searches_with_the_same_relative_path_stay_in_their_own_workspace() -> TestRes
     let (first, second) = hits[0]
         .split_once("[ops[1] two] ok")
         .ok_or("missing second search")?;
-    assert!(first.contains("notes.md:1: needle main"), "{hits:?}");
-    assert!(second.contains("notes.md:1: needle extra"), "{hits:?}");
+    assert!(first.contains("notes.md\n1: needle main"), "{hits:?}");
+    assert!(second.contains("notes.md\n1: needle extra"), "{hits:?}");
     assert!(!hits[0].contains("PRIVATE"), "{hits:?}");
     assert!(d.approvals.try_recv().is_err());
     d.send(vec![])?;

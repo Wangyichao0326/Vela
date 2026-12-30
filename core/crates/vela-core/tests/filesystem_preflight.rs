@@ -626,11 +626,11 @@ mod execution {
             assert!(!content.contains(hidden), "{content}");
         }
         assert!(
-            content.contains("src/a:1: begin\nsrc/a:2: needle\nsrc/a:3: needle\nsrc/a:4: end"),
+            content.contains("src/a\n1: begin\n2: needle\n3: needle\n4: end"),
             "{content}"
         );
-        assert_eq!(content.matches("b:1: other").count(), 2);
-        assert!(content.contains("src/a:1: begin\nsrc/a:4: end"));
+        assert_eq!(content.matches("b\n1: other").count(), 2);
+        assert!(content.contains("src/a\n1: begin\n4: end"));
         assert!(content.contains("skipped dependency_failed"));
         assert!(content.contains("failed non_text"));
         check_operations(report)?;

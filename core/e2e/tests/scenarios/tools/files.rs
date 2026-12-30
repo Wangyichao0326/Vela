@@ -119,8 +119,8 @@ fn check_results(body: &Value) -> Result<(), FieldDifference> {
             &[
                 "[ops[0] find] ok",
                 "[version=",
-                "a.txt:2: needle",
-                "a.txt:1: start",
+                "a.txt\n2: needle",
+                "a.txt\n1: start",
                 "failed missing",
                 "[ops[3] empty] ok (0 files with matching content)",
             ][..],
@@ -132,7 +132,7 @@ fn check_results(body: &Value) -> Result<(), FieldDifference> {
         ),
         (
             "invalid",
-            &["invalid_tool_args", "ops[0] id=a invalid_operation"],
+            &["invalid_tool_args", "ops[0] id=a invalid_value"],
         ),
         ("mixed", &["invalid_tool_args", "invalid_resume"]),
         ("unknown", &["tool_exec_failed", "resume_unavailable"]),

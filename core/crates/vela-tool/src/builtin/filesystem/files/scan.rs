@@ -21,7 +21,7 @@ fn read_ranges(
     let header_bytes = if fs.editable() {
         output.line(&format!("[version={}] ", fs.version(node, &text)), &name)
     } else {
-        0
+        output.line("", &name)
     };
     if text.is_empty() {
         output.line(&name, ": empty file");
@@ -63,7 +63,7 @@ fn read_ranges(
             if !output.truncated {
                 budget.lines -= 1;
             }
-            let bytes = output.line(&format!("{name}:{number}: "), line);
+            let bytes = output.line(&format!("{number}: "), line);
             if output.truncated {
                 // Retrying the same starting line with the same budget cannot make progress.
                 output.read_hint = Some(if output.lines == 0 {

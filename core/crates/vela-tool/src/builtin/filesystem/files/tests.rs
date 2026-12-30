@@ -182,7 +182,7 @@ fn shared_scan_and_output_limits_preserve_later_diagnostics() -> TestResult {
     assert!(
         matches!(report.as_ref(), vela_protocol::FilesystemReport::Operations {ops} if ops[0].continued || ops[0].capture_limit)
     );
-    assert_eq!(content.matches("a:2: second").count(), 2);
+    assert_eq!(content.matches("2: second").count(), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 4); // one scan and one context read
     let limits = ToolLimits {
         search_max_matches: 1,
@@ -261,7 +261,8 @@ fn long_json_line_can_be_retried_and_paged_without_skipping_bytes() -> TestResul
     let dir = tempfile::tempdir()?;
     let json_line = json!({"data":"x".repeat(20 * 1024)}).to_string();
     fs::write(dir.path().join("a.json"), format!("skip\n{json_line}"))?;
-    let row = format!("a.json:2: {json_line}\n");
+    let row = format!("2: {json_line}\n");
+    let header_len = "a.json\n".len();
     let read = |bytes| {
         fixture(
             dir.path(),
@@ -277,7 +278,7 @@ fn long_json_line_can_be_retried_and_paged_without_skipping_bytes() -> TestResul
     };
     assert!(content.contains(&format!(
         "capture_limit line 2: retry alone, max_bytes={}",
-        row.len()
+        header_len + row.len()
     )));
     assert!(!content.contains("start_line="));
 
@@ -291,7 +292,7 @@ fn long_json_line_can_be_retried_and_paged_without_skipping_bytes() -> TestResul
         report: Some(report),
         ..
     }) = run_page(
-        &read(row.len())?,
+        &read(header_len + row.len())?,
         ToolLimits::default(),
         CancellationToken::new(),
         &page,
@@ -304,7 +305,7 @@ fn long_json_line_can_be_retried_and_paged_without_skipping_bytes() -> TestResul
         if ops[0].continued && !ops[0].capture_limit && ops[0].next_start_line.is_none())
     );
     let first = content
-        .split_once('\n')
+        .split_once("a.json\n")
         .and_then(|(_, s)| s.split_once("\n… ["))
         .ok_or("missing preview")?
         .0;

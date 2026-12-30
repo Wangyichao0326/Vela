@@ -151,11 +151,8 @@ impl<'a> Query<'a> {
         if lines.is_empty() {
             return Ok(());
         }
-        if file.fs.editable() && o.output == SearchOutput::Matches {
-            out.line(
-                &format!("[version={}] ", file.fs.version(file.node, file.text)),
-                file.name,
-            );
+        if o.output == SearchOutput::Matches {
+            write_match_header(file, out);
         }
         self.shown += match o.output {
             SearchOutput::Files => {
@@ -210,6 +207,17 @@ fn multiline(
     Ok(())
 }
 
+fn write_match_header(file: &Document<'_>, out: &mut Section) {
+    if file.fs.editable() {
+        out.line(
+            &format!("[version={}] ", file.fs.version(file.node, file.text)),
+            file.name,
+        );
+    } else {
+        out.line("", file.name);
+    }
+}
+
 fn print_lines(
     file: &Document<'_>,
     lines: &[[usize; 2]],
@@ -230,7 +238,7 @@ fn print_lines(
         }
         let Some(span) = spans.peek() else { break };
         if span[0] <= n + options.context_before {
-            out.line(&format!("{}:{n}: ", file.name), line);
+            out.line(&format!("{n}: "), line);
         }
         if out.truncated {
             break;

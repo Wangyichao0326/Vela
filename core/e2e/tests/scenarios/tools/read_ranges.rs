@@ -45,7 +45,7 @@ protected_paths = ["private.txt"]
         ModelExchange::new("results", ModelResponse::text_sse([ANSWER]))
             .request(RequestMatcher::tool_result(
                 "selected",
-                "[ops[0] selection] ok\nnote.txt:1: first\nnote.txt:3: last\n",
+                "[ops[0] selection] ok\nnote.txt\n1: first\n3: last\n",
             ))
             .request(RequestMatcher::json("safe errors", check_errors)),
     ])

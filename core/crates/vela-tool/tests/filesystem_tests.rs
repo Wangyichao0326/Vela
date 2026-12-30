@@ -124,8 +124,8 @@ fn search_shares_globs_smart_case_regex_and_context() -> Result {
  ]))?;
     assert!(text.contains("src/one.rs: 2\ntotal: 3"), "{text}");
     assert!(text.contains("explicit] ok\nsrc/one.rs\n[ops"), "{text}");
-    assert!(text.contains("src/one.rs:2: Needle\nsrc/one.rs:3: needle02\nsrc/one.rs:4: after"));
-    assert!(text.contains("src/one.rs:1: before"));
+    assert!(text.contains("src/one.rs\n2: Needle\n3: needle02\n4: after"));
+    assert!(text.contains("src/one.rs\n1: before"));
     assert!(!text.contains("PRIVATE") && !text.contains("hidden.rs"));
     Ok(())
 }
@@ -250,8 +250,8 @@ fn multiline_matches_retain_both_ends_and_skip_binary() -> Result {
     {"id":"ctx","op":"context","from":"pat"},
     {"id":"sensitive","op":"search","query":"xyz","case_sensitive":true}
     ]))?;
-    assert_eq!(text.matches("a:1: abc\na:2: XYZ").count(), 2, "{text}");
-    assert!(!text.contains("PRIVATE") && !text.contains("a:3:"));
+    assert_eq!(text.matches("a\n1: abc\n2: XYZ").count(), 2, "{text}");
+    assert!(!text.contains("PRIVATE") && !text.contains("3: z"));
     Ok(())
 }
 
@@ -262,11 +262,7 @@ fn a_short_read_budget_suggests_enough_bytes_for_one_complete_line() -> Result {
     let first = format!("# Vela {}", "文".repeat(20));
     w.put("README.md", &format!("{first}\r\nnext\n"))?;
     let read = |bytes| json!([{"id":"m","op":"read","path":"README.md","max_bytes":bytes}]);
-    let required = format!(
-        "[version={}] README.md\nREADME.md:1: {first}\n",
-        "0".repeat(32)
-    )
-    .len();
+    let required = format!("[version={}] README.md\n1: {first}\n", "0".repeat(32)).len();
     for bytes in [10, 50, required - 1] {
         let outcome = w.call("files", read(bytes))?;
         let ToolOutcome::Success {
@@ -294,7 +290,7 @@ fn a_short_read_budget_suggests_enough_bytes_for_one_complete_line() -> Result {
         );
     }
     let full = w.files(read(required))?;
-    assert!(full.contains(&format!("README.md:1: {first}\n")), "{full}");
+    assert!(full.contains(&format!("README.md\n1: {first}\n")), "{full}");
     assert!(full.contains("continue read with start_line=2"), "{full}");
     Ok(())
 }
@@ -313,16 +309,16 @@ fn reads_merge_ranges_honor_local_limits_and_keep_utf8_line_numbers() -> Result 
     {"id":"eof","op":"read","path":"a","start_line":99}
     ]))?;
     assert!(!text.contains("skip"));
-    assert_eq!(text.matches("a:3: 三").count(), 2);
-    assert_eq!(text.matches("a:4: four").count(), 1);
+    assert_eq!(text.matches("3: 三").count(), 2);
+    assert_eq!(text.matches("4: four").count(), 1);
     assert!(
-        text.contains("a:5: 文") && text.contains("…") && text.contains("EOF (5 lines)"),
+        text.contains("5: 文") && text.contains("…") && text.contains("EOF (5 lines)"),
         "{text}"
     );
     assert_eq!(text.matches("capture_limit").count(), 2);
     assert!(
         text.contains("continue read with start_line=4")
-            && text.contains("capture_limit line 5: retry alone, max_bytes=651")
+            && text.contains("capture_limit line 5: retry alone, max_bytes=649")
             && !text.contains("start_line=5"),
         "{text}"
     );
@@ -343,7 +339,7 @@ fn plan_budget_is_shared_and_failures_are_scoped() -> Result {
     assert!(
         text.contains("incomplete scan_limit")
             && text.contains("failed non_text")
-            && text.contains("b:1: two")
+            && text.contains("b\n1: two")
             && text.contains("failed missing"),
         "{text}"
     );
@@ -517,7 +513,7 @@ fn search_keeps_the_prefix_and_counts_beyond_display_limits() -> Result {
         {"id":"n","op":"search","query":"hit","output":"count"}
     ]))?;
     assert!(
-        text.contains("a:2: hit") && !text.contains("a:3: hit"),
+        text.contains("2: hit") && !text.contains("3: hit"),
         "{text}"
     );
     assert!(
@@ -572,15 +568,15 @@ fn search_include_ignored_and_read_tail_lines() -> Result {
         .split_once("[ops[1] all]")
         .ok_or("missing second search section")?;
     assert!(
-        def_sec.contains("src/live.rs:1: needle live")
+        def_sec.contains("src/live.rs\n1: needle live")
             && !def_sec.contains("ignored/hit.txt")
             && !def_sec.contains("target/gen.txt"),
         "{def_sec}"
     );
     assert!(
-        all_sec.contains("src/live.rs:1: needle live")
-            && all_sec.contains("ignored/hit.txt:1: needle ignored")
-            && all_sec.contains("target/gen.txt:1: needle generated"),
+        all_sec.contains("src/live.rs\n1: needle live")
+            && all_sec.contains("ignored/hit.txt\n1: needle ignored")
+            && all_sec.contains("target/gen.txt\n1: needle generated"),
         "{all_sec}"
     );
 
@@ -590,12 +586,12 @@ fn search_include_ignored_and_read_tail_lines() -> Result {
         .ok_or("missing tail2 section")?;
     assert!(
         tail_sec.contains("[version=")
-            && tail_sec.contains("lines.txt:4: l4\nlines.txt:5: l5")
-            && !tail_sec.contains("lines.txt:3:"),
+            && tail_sec.contains("lines.txt\n4: l4\n5: l5")
+            && !tail_sec.contains("3: l3"),
         "{tail_sec}"
     );
 
-    assert!(text.contains("lines.txt:1: l1\nlines.txt:2: l2"), "{text}");
+    assert!(text.contains("lines.txt\n1: l1\n2: l2"), "{text}");
     assert!(
         text.contains("continue read with start_line=4") && text.contains("empty.txt: empty file"),
         "{text}"
@@ -704,7 +700,7 @@ fn windows_separators_share_one_version_and_results_use_slashes() -> Result {
         {"id":"s","op":"search","path":".","glob":"目录/*.txt","query":"two"},
         {"id":"r","op":"context","from":"s","context":1}
     ]))?;
-    assert!(results.contains("目录/笔记.txt:2: two"), "{results}");
+    assert!(results.contains("目录/笔记.txt\n2: two"), "{results}");
     w.edit(json!([{"path":"目录/笔记.txt","version":tag,"old_text":"one","new_text":"three"}]))?;
     assert_eq!(
         fs::read_to_string(w.root().join("目录/笔记.txt"))?,
