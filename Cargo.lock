@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "core-e2e"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -4337,7 +4337,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vela-bus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -4346,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "vela-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4374,7 +4374,7 @@ dependencies = [
 
 [[package]]
 name = "vela-context"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "vela-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4414,7 +4414,7 @@ dependencies = [
 
 [[package]]
 name = "vela-gateway"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "serde",
@@ -4431,7 +4431,7 @@ dependencies = [
 
 [[package]]
 name = "vela-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jsonschema",
  "reqwest",
@@ -4444,7 +4444,7 @@ dependencies = [
 
 [[package]]
 name = "vela-model"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -4469,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "vela-orchestrator"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4483,7 +4483,7 @@ dependencies = [
 
 [[package]]
 name = "vela-policy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "regex",
  "serde",
@@ -4499,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "vela-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "vela-session"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -4529,7 +4529,7 @@ dependencies = [
 
 [[package]]
 name = "vela-skill"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arc-swap",
  "serde",
@@ -4542,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "vela-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "globset",
  "ignore",
@@ -4572,7 +4572,7 @@ dependencies = [
 
 [[package]]
 name = "vela-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",

@@ -93,7 +93,7 @@ vela-gateway = { path = "core/crates/vela-gateway" }
 vela-core = { path = "core/crates/vela-core" }
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 
