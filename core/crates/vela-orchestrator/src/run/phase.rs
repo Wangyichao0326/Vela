@@ -15,8 +15,8 @@ use vela_protocol::{
 pub(crate) enum ToolRoute {
     Ordinary(ToolCallVerdict),
     Filesystem,
-    /// Serial `worker` call (`mode = "write"` or `resume = Some(...)`): occupies `in_flight_normal`,
-    /// so mutating or resumed worker runs never overlap each other or serial tools.
+    /// Serial `worker` call (`mode = "write"`): occupies `in_flight_normal`,
+    /// so write-mode worker runs never overlap each other or serial tools.
     WorkerSerial,
 }
 
@@ -59,12 +59,10 @@ pub(crate) enum ChildTaskState {
 
 impl ChildTaskState {
     pub(crate) const fn counts_toward_parallel_limit(&self) -> bool {
-        match self {
-            Self::Spawning { mode, resume, .. } => {
-                matches!(mode, WorkerMode::ReadOnly) && resume.is_none()
-            }
-            Self::Running { mode, .. } => matches!(mode, WorkerMode::ReadOnly),
-        }
+        let mode = match self {
+            Self::Spawning { mode, .. } | Self::Running { mode, .. } => mode,
+        };
+        matches!(mode, WorkerMode::ReadOnly)
     }
 }
 
@@ -258,5 +256,45 @@ impl StepPhase {
             Self::ExecutingTools(_) => StepPhaseSummary::ExecutingTools,
             Self::CommittingStep { .. } | Self::FinishingRun => StepPhaseSummary::CommittingStep,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawning(mode: WorkerMode, resume: Option<SessionId>) -> ChildTaskState {
+        ChildTaskState::Spawning {
+            slot_idx: 0,
+            task: String::new(),
+            mode,
+            resume,
+            thinking_effort: None,
+            role: SessionRole::Worker,
+            child_session_id: None,
+        }
+    }
+
+    #[test]
+    fn parallel_limit_counts_read_only_children_fresh_or_resumed() {
+        let sid = SessionId::new("child-1").unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(spawning(WorkerMode::ReadOnly, None).counts_toward_parallel_limit());
+        assert!(spawning(WorkerMode::ReadOnly, Some(sid.clone())).counts_toward_parallel_limit());
+        assert!(!spawning(WorkerMode::Write, None).counts_toward_parallel_limit());
+        assert!(!spawning(WorkerMode::Write, Some(sid.clone())).counts_toward_parallel_limit());
+        assert!(
+            ChildTaskState::Running {
+                mode: WorkerMode::ReadOnly,
+                child_session_id: sid.clone(),
+            }
+            .counts_toward_parallel_limit()
+        );
+        assert!(
+            !ChildTaskState::Running {
+                mode: WorkerMode::Write,
+                child_session_id: sid,
+            }
+            .counts_toward_parallel_limit()
+        );
     }
 }

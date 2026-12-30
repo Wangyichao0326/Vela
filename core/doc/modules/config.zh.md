@@ -328,7 +328,7 @@ worker = "cloud/deepseek-flash" # 可选：委派执行模型（worker 工具）
 | 字段 | 角色 | 说明 |
 |---|---|---|
 | `manager` | 主会话模型（`Manager`） | 可选。优先于 `core.default_model`，除非默认模型已由更高优先级来源显式选定：CLI `--model`、选择器保存的选择，或工作区 `.vela/core.toml` 的 `core.default_model` |
-| `worker` | 委派执行模型（`worker` 工具） | 支持 `mode: "read_only" \| "write"`、可选 `resume: "<agent_id>"` 续聊原调研子会话，以及可选的单次 `thinking_effort`。全新 `read_only` 调用可并行，`write` 或 `resume` 相对于父会话的串行工具逐个执行（见 [orchestrator.zh.md](orchestrator.zh.md)） |
+| `worker` | 委派执行模型（`worker` 工具） | 支持 `mode: "read_only" \| "write"`、可选 `resume: "<agent_id>"` 续聊原调研子会话，以及可选的单次 `thinking_effort`。只读调用（全新或续聊，含省略 `mode`）可并行，`write` 调用相对于父会话的串行工具逐个执行（见 [orchestrator.zh.md](orchestrator.zh.md)） |
 
 - 取值格式为 `provider/model`，必须解析到已配置且 `tool_calling = true` 的模型；路由无效或不存在时校验失败并报出对应字段路径（`hybrid.manager` 或 `hybrid.worker`）。
 - `Manager` 沿用其目标模型在 `state.toml` `[thinking_efforts]` 中保存的思考强度。`Worker` 在 Manager 未指定 `thinking_effort` 时默认走供应商自动档（`None`）；传入时由 Orchestrator 按 `ThinkingCapability` 校验，若模型档位更窄则收敛至最接近档位（平距取低）。

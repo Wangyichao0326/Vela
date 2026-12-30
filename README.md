@@ -74,7 +74,7 @@ During local development in the repo, you can also run `just install` or `cargo 
 ### First-Time Setup
 
 1. Launch `vela` and type `/provider` on the welcome screen to add a provider account (connecting to local LM Studio, vLLM, or llama.cpp requires no API key by default).
-2. Type `/model` to select a default model; for models with reasoning effort options, press `→` to adjust the level.
+2. Type `/model`, highlight a model, then press `Space` and `Enter` to set it as Manager. Press `→` to adjust thinking effort or `Esc` to close the list.
 3. Press `Shift+Tab` or type `/policy` to choose a permission mode (default: `workspace auto`).
 
 ### Common Launch Modes

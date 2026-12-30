@@ -253,6 +253,7 @@ pub(super) fn perform(
             }
         }
         Action::SaveCustom => save_custom(store, menu, effects),
+        Action::ApplyRole(choice) => super::roles::apply_role(store, menu, choice, effects),
         Action::ApplyEffort(effort) => {
             if let Some(Frame {
                 page: Page::Thinking(model),

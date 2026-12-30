@@ -347,7 +347,11 @@ fn render_picker_rows(
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
     let (cursor, _, _) = render_modal(&mut buf, area, store, overlay, &ThemePalette::default());
-    assert!(cursor.is_some_and(|pos| pos.y == 1 && pos.x < w));
+    let search_y = match overlay {
+        ActiveOverlay::ModelPicker { .. } if h >= 6 && !store.config.models.is_empty() => 3,
+        _ => 1,
+    };
+    assert!(cursor.is_some_and(|pos| pos.y == search_y && pos.x < w));
     let mut rows = Vec::new();
     for y in 0..h {
         let mut text = String::new();

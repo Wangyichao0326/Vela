@@ -20,7 +20,7 @@ pub(crate) use forms::{
 };
 pub(crate) use model_rows::{model_presets, selectable_preset_ids};
 pub(crate) use provider_rows::{ProviderRows, manage_rows, preset_rows_grouped};
-pub(crate) use rows::{Action, ModelEffort, Row, model_effort, supports_effort};
+pub(crate) use rows::{Action, ModelEffort, RoleChoice, Row, model_effort, supports_effort};
 
 /// Nested pages within the centered model picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +61,7 @@ pub(crate) enum Page {
         selected: BTreeSet<String>,
     },
     ModelForm(ModelForm),
+    Role(ModelDescriptor),
     Thinking(ModelDescriptor),
     TestModels(String),
     Test(ModelDescriptor),
@@ -86,6 +87,7 @@ pub(crate) enum Saved {
 pub(crate) enum AfterSave {
     Provider { name: String, add_models: bool },
     Models { provider: String, ids: Vec<String> },
+    Role { manager: Option<ModelDescriptor> },
     Thinking(ModelDescriptor),
     Removed { select: Option<ModelDescriptor> },
 }

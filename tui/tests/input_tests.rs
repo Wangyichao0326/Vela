@@ -191,6 +191,9 @@ fn overlay_picker_vs_viewer_handles_jk_and_modal_blocking() {
 
     picker_ctx.active_overlay = OverlayKind::ModelPicker;
     for (key, event) in [
+        (KeyCode::Char(' '), OverlayEvent::FilterChar(' ')),
+        (KeyCode::Enter, OverlayEvent::Confirm),
+        (KeyCode::Esc, OverlayEvent::Close),
         (KeyCode::F(2), OverlayEvent::OpenModelEffort),
         (KeyCode::Left, OverlayEvent::Cursor { left: true }),
         (KeyCode::Right, OverlayEvent::Cursor { left: false }),

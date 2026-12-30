@@ -328,7 +328,7 @@ worker = "cloud/deepseek-flash" # optional delegated worker (worker tool)
 | Field | Role | Notes |
 |---|---|---|
 | `manager` | Main session model (`Manager`) | Optional. Outranks `core.default_model` unless the default model was chosen explicitly by a higher-priority source: CLI `--model`, the saved picker selection, or a workspace `.vela/core.toml` `core.default_model` |
-| `worker` | Delegated worker (`worker` tool) | Supports `mode: "read_only" \| "write"`, optional `resume: "<agent_id>"` to continue an earlier child session, and optional per-call `thinking_effort`. Fresh `read_only` calls run in parallel; `write` or `resume` calls run serially relative to the parent's serial tools (see [orchestrator.md](orchestrator.md)) |
+| `worker` | Delegated worker (`worker` tool) | Supports `mode: "read_only" \| "write"`, optional `resume: "<agent_id>"` to continue an earlier child session, and optional per-call `thinking_effort`. Read-only calls (fresh or resumed, including omitted `mode`) run in parallel; `write` calls run serially relative to the parent's serial tools (see [orchestrator.md](orchestrator.md)) |
 
 - Values are `provider/model` and must resolve to a configured model with `tool_calling = true`; an invalid or missing route fails validation with the offending field path (`hybrid.manager` or `hybrid.worker`).
 - `Manager` inherits its model's saved reasoning effort from `state.toml` `[thinking_efforts]`. `Worker` defaults to provider auto (`None`) when `thinking_effort` is omitted by Manager; when Manager passes `thinking_effort`, Orchestrator validates it against `ThinkingCapability` and clamps narrower tiers to the nearest advertised level (tie-break lower).

@@ -29,10 +29,6 @@ pub(in crate::state::handler) fn config_result(
 ) {
     // Refresh the in-memory view for the next attempt. Never replay an edit
     // against a new provider or profile without a fresh user action.
-    if super::super::hybrid::owns_request(store, id) {
-        super::super::hybrid::handle_config_result(store, outcome, now, effects);
-        return;
-    }
     if outcome.is_err() {
         effects.push(StateEffect::RefreshModels);
     }
@@ -110,7 +106,17 @@ pub(in crate::state::handler) fn config_result(
             }
         }
         Ok(configured) => {
-            apply_configured_models(store, configured);
+            let stale = store
+                .config
+                .core_config_revision
+                .is_some_and(|rev| rev > configured.revision);
+            if let AfterSave::Role { manager } = &after
+                && !stale
+            {
+                super::roles::apply_result(store, configured, manager.as_ref());
+            } else {
+                apply_configured_models(store, configured);
+            }
             if let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut() {
                 menu.pending = None;
                 if let Some(frame) = menu.pages.last_mut() {
@@ -118,19 +124,25 @@ pub(in crate::state::handler) fn config_result(
                 }
             }
             match after {
-                AfterSave::Thinking(_) => {
-                    let root = match store.ui_view.overlay.as_mut() {
-                        Some(ActiveOverlay::ModelManager(menu)) => menu.root.take(),
-                        _ => None,
+                AfterSave::Thinking(_) | AfterSave::Role { .. } => {
+                    let message = match after {
+                        AfterSave::Role {
+                            manager: Some(model),
+                        } => UiText::with_args(
+                            "model-switched",
+                            [("provider", model.provider), ("model", model.model_id)],
+                        ),
+                        AfterSave::Role { manager: None } => UiText::key("model-hybrid-saved"),
+                        _ => UiText::key("model-thinking-saved"),
                     };
-                    super::restore_picker(store, root);
-                    push_toast(
-                        store,
-                        ToastLevel::Info,
-                        UiText::key("model-thinking-saved"),
-                        now,
-                        effects,
-                    );
+                    if let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut()
+                    {
+                        let root = menu.root.take();
+                        super::restore_picker(store, root);
+                    }
+                    if !stale {
+                        push_toast(store, ToastLevel::Info, message, now, effects);
+                    }
                 }
                 AfterSave::Provider { name, add_models } => {
                     if let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut()
@@ -316,9 +328,6 @@ mod tests {
                 selected: 1,
             },
         });
-        let mut draft = fixture.store.config.committed_hybrid_draft();
-        draft.worker = Some(("opencode-go".into(), "m2".into()));
-        fixture.store.config.hybrid_draft = Some(draft);
         open(
             &mut fixture.store,
             Page::Thinking(fixture.models[1].clone()),
@@ -359,7 +368,6 @@ mod tests {
             })
         );
         assert_eq!(fixture.active_summary(), Some(("m1", Some(Low))));
-        assert!(fixture.store.config.hybrid_draft.is_some());
         assert_eq!(
             fixture.toast_text(),
             Some(UiText::key("model-thinking-saved").display(fixture.store.config.language()))

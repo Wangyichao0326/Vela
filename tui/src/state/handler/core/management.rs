@@ -285,7 +285,7 @@ pub(in crate::state::handler) fn apply_configured_models(
         config.active_override = LocalModelOverride::default();
     }
     config.profiles = profiles;
-    super::super::input::model_menu::refresh_thinking_page(store);
+    super::super::input::model_menu::refresh_model_page(store);
     true
 }
 

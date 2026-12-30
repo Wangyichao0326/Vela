@@ -16,7 +16,8 @@ use crate::run::phase::{CommitOutcomeIntent, ExecutingToolsState, StepPhase, Too
 use crate::run::settlement::publish_step_finished;
 use crate::run::state::TerminalIntent;
 use crate::run::subagent::{
-    SubagentQueueContext, build_normal_queue, prepare_subagent_queue, validate_worker_serial_call,
+    SubagentQueueContext, build_normal_queue, prepare_subagent_queue, raw_resume_agent_id,
+    validate_worker_serial_call,
 };
 use crate::run::working_state::update_working_state_from_step;
 use crate::service::{OrchestratorServiceState, ReplyTargetRoute};
@@ -205,7 +206,7 @@ fn take_page(
     }
 }
 
-/// Launch preconditions for one queued serial `worker` call (`mode = "write"` or `resume`).
+/// Launch preconditions for one queued serial `worker` call (`mode = "write"`).
 #[derive(Clone, Copy)]
 struct WorkerGate {
     /// `true` when the parent run is itself a sub-session, which forbids nested delegation.
@@ -241,14 +242,7 @@ fn try_pop_worker(
             item.slot_idx,
             vela_protocol::ToolRiskLevel::Mutating,
         );
-        let resume_id = match &original.arguments {
-            vela_protocol::ToolArguments::Valid(val) => val
-                .get("resume")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .and_then(|raw| vela_protocol::SessionId::new(raw).ok()),
-            vela_protocol::ToolArguments::Malformed { .. } => None,
-        };
+        let resume_id = raw_resume_agent_id(&original.arguments);
         let message = crate::run::settlement::prefix_worker_agent_id(
             original,
             resume_id.as_ref(),

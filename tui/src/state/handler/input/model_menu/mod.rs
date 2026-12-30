@@ -5,6 +5,7 @@ mod config_reply;
 mod models;
 mod oauth;
 mod provider;
+mod roles;
 mod text_edit;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,30 +62,48 @@ pub(in crate::state::handler) fn open(store: &mut AppStore, page: Page) {
     })));
 }
 
-/// Keep the open picker on the same effort when a new model snapshot reorders tiers.
-pub(in crate::state::handler) fn refresh_thinking_page(store: &mut AppStore) {
+pub(super) fn is_saving(store: &AppStore) -> bool {
+    matches!(
+        &store.ui_view.overlay,
+        Some(ActiveOverlay::ModelManager(menu)) if matches!(menu.pending, Some(Pending::Save { .. }))
+    )
+}
+
+/// Keep open submenus tied to the same route when the model catalog changes.
+pub(in crate::state::handler) fn refresh_model_page(store: &mut AppStore) {
     let Some(ActiveOverlay::ModelManager(menu)) = store.ui_view.overlay.as_mut() else {
         return;
     };
-    let Some(Frame {
-        page: Page::Thinking(model),
-        picker,
-        ..
-    }) = menu.pages.last_mut()
-    else {
+    let Some(frame) = menu.pages.last_mut() else {
         return;
+    };
+    let (model, thinking) = match &mut frame.page {
+        Page::Role(model) => (model, false),
+        Page::Thinking(model) => (model, true),
+        _ => return,
     };
     let current = store
         .config
         .models
         .iter()
         .find(|entry| entry.provider == model.provider && entry.model_id == model.model_id);
-    let Some(current) = current.filter(|entry| supports_effort(entry)) else {
+    let Some(current) = current.filter(|entry| {
+        !thinking || (supports_effort(entry) && !store.config.model_roles(entry).is_worker_only())
+    }) else {
         let root = menu.root.take();
         restore_picker(store, root);
         return;
     };
-    if model != current {
+    if let Some(root) = &mut menu.root
+        && let Some(index) = store
+            .config
+            .matching_models(&root.query)
+            .position(|entry| entry == current)
+    {
+        root.selected = index;
+    }
+    if thinking && model != current {
+        let picker = &mut frame.picker;
         let selected = picker
             .selected
             .checked_sub(1)
@@ -92,8 +111,8 @@ pub(in crate::state::handler) fn refresh_thinking_page(store: &mut AppStore) {
         picker.selected = selected.map_or(0, |level| {
             effort_index(&current.capabilities.thinking.supported_efforts, *level)
         });
-        model.clone_from(current);
     }
+    model.clone_from(current);
 }
 
 pub(super) fn handle(

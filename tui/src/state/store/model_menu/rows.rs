@@ -17,6 +17,13 @@ use super::provider_rows::{
 };
 use super::{Field, Frame, Page, Saved};
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RoleChoice {
+    Manager,
+    Worker,
+    ClearWorker,
+}
+
 #[derive(Debug)]
 pub(crate) enum Action {
     Open(Box<Page>),
@@ -42,6 +49,7 @@ pub(crate) enum Action {
     ToggleThinking,
     ToggleEffort(ThinkingEffort),
     SaveCustom,
+    ApplyRole(RoleChoice),
     ApplyEffort(Option<ThinkingEffort>),
     Test,
     Replace(ModelDescriptor),
@@ -173,6 +181,7 @@ impl Frame {
             Page::Models { .. } | Page::ModelForm(_) => "model-add-title",
             Page::TestModels(_) | Page::Test(_) => "model-probe-title",
             Page::Remove { .. } | Page::Replacements(_) => "model-remove-title",
+            Page::Role(_) => "model-role-title",
             Page::Thinking(_) => "model-thinking-title",
             Page::Saved(_) => "model-saved-title",
             Page::Discard => "model-discard-title",
@@ -203,6 +212,24 @@ impl Frame {
                 add_model_rows(config, provider, selected, query)
             }
             Page::ModelForm(form) => custom_model_rows(form, config),
+            Page::Role(model) => {
+                let roles = config.model_roles(model);
+                let manager = if roles.manager {
+                    Row::key("model-role-manager", Action::Back)
+                        .detail(UiText::key("picker-current"))
+                } else {
+                    Row::key("model-role-manager", Action::ApplyRole(RoleChoice::Manager))
+                };
+                let worker = if roles.worker {
+                    Row::key(
+                        "model-role-clear-worker",
+                        Action::ApplyRole(RoleChoice::ClearWorker),
+                    )
+                } else {
+                    Row::key("model-role-worker", Action::ApplyRole(RoleChoice::Worker))
+                };
+                vec![manager, worker]
+            }
             Page::Thinking(model) => effort_rows(config, model),
             Page::TestModels(provider) => {
                 filtered_models(config, query, |model| model.provider == *provider)
@@ -299,7 +326,7 @@ impl Frame {
                 lines
             }
             Page::ModelForm(form) => vec![UiText::from(form.provider.as_str())],
-            Page::Thinking(model) => vec![UiText::from(model_label(model))],
+            Page::Role(model) | Page::Thinking(model) => vec![UiText::from(model_label(model))],
             Page::Test(model) => vec![
                 UiText::from(model_label(model)),
                 UiText::key("model-probe-cost"),

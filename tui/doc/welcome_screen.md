@@ -73,7 +73,7 @@ Users can access core capabilities without leaving the welcome screen:
 * **Slash commands (e.g., `/model`)**:
   - Typing `/` on the welcome screen opens a minimal command/model picker overlay directly below (or above, depending on remaining space) the central input line;
   - While the overlay is open, `tachyonfx` applies a subtle Dim Scrim over the background starfield to establish clear spatial depth;
-  - After selecting a model via `/model`, the overlay closes and the **bottom-right badge refreshes in place**, keeping the user on the clean welcome screen ready to ask.
+  - Confirming a choice in a `/model` submenu returns to the list and **refreshes the bottom-right badge in place**. Press `Enter` or `Esc` in the list to close the overlay.
 * **Inline `!` commands**:
   - Per [inline_shell.md](./inline_shell.md), typing `!` on the welcome screen smoothly lights up a subtle terminal semantic indicator to the left of the cursor (e.g., an amber `!` marker), signaling direct local shell execution with zero token cost;
   - Submitting `!cmd` with `Enter` triggers the same transition into the main workspace timeline as a first prompt, rendering the corresponding Shell Card.

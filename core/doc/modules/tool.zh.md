@@ -229,7 +229,7 @@ Tokio 中已启动运行的 `spawn_blocking` 闭包无法仅靠丢弃 `JoinHandl
 | `discover_tools` | 只读 | 按关键词和 `offset` 搜索，每页至多八个完整 Schema，返回 `next_offset` 和已加载名称 |
 | `invoke_tool` | 由目标决定 | 编排器解析 `name` 和 `arguments`，校验已发现的扩展后以真实名称和参数送审 |
 | `delegate_task` | 只读（由 `Orchestrator` 接管） | 标准模式只读委派；派生单层只读 `SubAgent` 并行调研（在混合 `Manager` 会话中隐藏） |
-| `worker` | `ReadOnly` / `Mutating`（由 `Orchestrator` 接管） | 混合模式统一委派工具，路由到 `[hybrid].worker`；支持 `task`、可选 `mode`（`"read_only"` \| `"write"`）、可选 `resume`（传 `agent_id` 续聊原调研子会话并直接升级为写模式）与可选 `thinking_effort`。全新 `read_only` 调用可并行，`write` 或 `resume` 串行执行。非 `Manager` 会话不可见 |
+| `worker` | `ReadOnly` / `Mutating`（由 `Orchestrator` 接管） | 混合模式统一委派工具，路由到 `[hybrid].worker`；支持 `task`、可选 `mode`（`"read_only"` \| `"write"`）、可选 `resume`（传 `agent_id` 续聊原调研子会话并直接升级为写模式）与可选 `thinking_effort`。只读调用（全新或续聊）可并行，`write` 调用串行执行。非 `Manager` 会话不可见 |
 | `discover_skills` | 只读（由 `Skill` 接管） | 分页发现本地可用 Agent Skills 元数据 |
 | `activate_skill` | 由 `Skill` 接管（需审批） | 在当前 Run 内激活指定技能并注入正文 |
 

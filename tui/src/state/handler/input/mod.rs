@@ -2,7 +2,6 @@
 //! `Sidebar`, `Timeline`, and `Composer`).
 
 mod composer;
-mod hybrid;
 pub(in crate::state::handler) mod model_menu;
 mod navigation;
 mod overlay;
@@ -126,8 +125,7 @@ pub(super) fn handle_global(
             if store.composer.completion.is_some() {
                 store.composer.completion = None;
             } else if store.ui_view.overlay.is_some() {
-                if !hybrid::is_saving(store) {
-                    hybrid::discard_draft(store);
+                if !model_menu::is_saving(store) {
                     store.ui_view.overlay = None;
                 }
             } else if store.ui_view.sidebar.open {
@@ -145,10 +143,9 @@ pub(super) fn handle_global(
             set_session_sidebar_open(store, open, effects);
         }
         GlobalEvent::OpenCommandPalette => {
-            if hybrid::is_saving(store) {
+            if model_menu::is_saving(store) {
                 return;
             }
-            hybrid::discard_draft(store);
             let matched_commands = commands.filter("").into_iter().map(|s| s.id).collect();
             store.ui_view.overlay = Some(ActiveOverlay::CommandPalette {
                 picker: PickerState::default(),

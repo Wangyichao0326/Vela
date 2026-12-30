@@ -45,6 +45,21 @@ pub fn is_delegate_tool(name: &str) -> bool {
     matches!(name, DELEGATE_TASK | WORKER_TOOL)
 }
 
+/// Placeholder values models sometimes pass for `worker.resume` that mean "no resume".
+const WORKER_RESUME_PLACEHOLDERS: [&str; 3] = ["none", "initial", "null"];
+
+/// Returns `true` when a `worker` `resume` string is a placeholder meaning "start a fresh worker".
+///
+/// Matching ignores surrounding whitespace and ASCII case. Exact session IDs are never altered.
+#[must_use]
+pub fn is_worker_resume_placeholder(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && WORKER_RESUME_PLACEHOLDERS
+            .iter()
+            .any(|placeholder| trimmed.eq_ignore_ascii_case(placeholder))
+}
+
 /// One complete discovery page, both model-visible and durable.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveryPage {

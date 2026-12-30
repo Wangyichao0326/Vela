@@ -113,16 +113,7 @@ fn cmd_model(
     now: Instant,
     effects: &mut Vec<StateEffect>,
 ) {
-    if store
-        .config
-        .hybrid_draft
-        .as_ref()
-        .is_some_and(|d| d.pending_id.is_some())
-    {
-        return;
-    }
     let Some(query) = args.map(str::trim).filter(|s| !s.is_empty()) else {
-        store.config.hybrid_draft = None;
         store.ui_view.overlay = Some(ActiveOverlay::ModelPicker {
             picker: crate::state::store::PickerState {
                 selected: store.config.active_model_index(),
@@ -139,10 +130,8 @@ fn cmd_model(
         }
     };
     if let Some(model) = unique_match {
-        store.config.hybrid_draft = None;
         select_model(store, &model, now, effects);
     } else {
-        store.config.hybrid_draft = None;
         store.ui_view.overlay = Some(ActiveOverlay::ModelPicker {
             picker: crate::state::store::PickerState {
                 query: query.to_owned(),

@@ -1,4 +1,4 @@
-//! Single-level `Worker` (read-only parallel, write/resume serial) and legacy `delegate_task` lifecycle.
+//! Single-level `Worker` (read-only parallel, write serial) and legacy `delegate_task` lifecycle.
 
 use std::time::Instant;
 
@@ -126,7 +126,8 @@ pub(super) fn publish_finished(
     ));
 }
 
-/// Spawns queued parallel read-only calls up to `max_concurrent_subagents_per_step` and `max_active_runs`.
+/// Spawns queued parallel read-only calls (`worker` with `read_only` or omitted `mode`, fresh or
+/// resumed, and `delegate_task`) up to `max_concurrent_subagents_per_step` and `max_active_runs`.
 pub(crate) fn advance_subagent_queue(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
@@ -139,7 +140,7 @@ pub(crate) fn advance_subagent_queue(
     }
 }
 
-/// Spawns a serial `worker` call (`mode = "write"` or `resume`) occupying `in_flight_normal`.
+/// Spawns a serial `worker` call (`mode = "write"`) occupying `in_flight_normal`.
 pub(crate) fn dispatch_serial_worker_create(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
     parent_run_id: &RunId,
@@ -866,7 +867,7 @@ pub(crate) fn cancel_executing_children(
     let mut unstarted: Vec<(usize, Option<SessionId>)> = exec
         .pending_children
         .drain(..)
-        .map(|item| (item.slot_idx, None))
+        .map(|item| (item.slot_idx, item.resume.clone()))
         .collect();
     let mut released_locks = Vec::new();
     let active = exec.active_children.len();
@@ -930,6 +931,12 @@ fn fail_slot_immediately(
     slot_idx: usize,
     error: ModelFacingError,
 ) {
+    let serial_slot = ctx.state.runs.get(parent_run_id).is_some_and(|parent| {
+        matches!(
+            &parent.phase,
+            StepPhase::ExecutingTools(exec) if exec.in_flight_normal == Some(slot_idx)
+        )
+    });
     {
         let Some(parent) = ctx.state.runs.get_mut(parent_run_id) else {
             return;
@@ -949,8 +956,12 @@ fn fail_slot_immediately(
         exec.record_result(slot_idx, result, limit);
         publish_finished(&ctx.bus, &trace, exec, slot_idx);
     }
-    tool_exec::advance_normal_tools(ctx, parent_run_id);
-    advance_subagent_queue(ctx, parent_run_id);
+    // Serial failures must advance the serial queue now; parallel read-only queue failures return
+    // to `advance_subagent_queue`, which keeps draining and whose callers commit the step.
+    if serial_slot {
+        tool_exec::advance_normal_tools(ctx, parent_run_id);
+        advance_subagent_queue(ctx, parent_run_id);
+    }
     tool_exec::maybe_commit_executing_step(ctx, parent_run_id);
 }
 

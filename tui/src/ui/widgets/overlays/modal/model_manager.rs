@@ -180,8 +180,8 @@ pub(super) fn render_model_manager(
         i18n::text(language, "model-pending-help")
     } else if menu.pending.is_some() {
         i18n::text(language, "model-saving")
-    } else if matches!(frame.page, Page::Thinking(_)) {
-        i18n::text(language, "model-thinking-help")
+    } else if matches!(frame.page, Page::Role(_) | Page::Thinking(_)) {
+        i18n::text(language, "model-choice-help")
     } else if matches!(
         &frame.page,
         Page::OAuthLogin(login) if matches!(login.stage, OAuthStage::DeviceCode { .. })

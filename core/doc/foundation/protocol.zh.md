@@ -205,7 +205,7 @@ ToolResult
 └── outcome: ToolOutcome
 ```
 
-> 普通工具调用在单步内按 `tool_calls` 顺序通过 `Tool` **串行执行**；由 `Orchestrator` 原生接管的委派调用按模式分流：全新只读 `worker` 调用（及 `Standard` 会话中的 `delegate_task`）可**并行派生**子 Run，带 `mode = "write"` 或 `resume` 的 `worker` 调用留在串行队列中。结果始终按原始 `tool_calls` 顺序填回 `StepRecord.tool_results`。
+> 普通工具调用在单步内按 `tool_calls` 顺序通过 `Tool` **串行执行**；由 `Orchestrator` 原生接管的委派调用按模式分流：只读 `worker` 调用（全新或续聊）及 `Standard` 会话中的 `delegate_task` 可**并行派生**子 Run，带 `mode = "write"` 的 `worker` 调用留在串行队列中。结果始终按原始 `tool_calls` 顺序填回 `StepRecord.tool_results`。
 
 ```text
 SessionRole = Standard | Manager | Worker   // Run 级编排角色，缺省为 Standard

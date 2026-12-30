@@ -205,7 +205,7 @@ ToolResult
 └── outcome: ToolOutcome
 ```
 
-> Regular tool calls within a single step are **executed sequentially** through `Tool` in `tool_calls` order. Built-in delegation calls handled natively by `Orchestrator` are split by mode: fresh read-only `worker` calls (and `delegate_task` in `Standard` sessions) may be **spawned in parallel** as child Runs, while `worker` calls with `mode = "write"` or `resume` stay in the serial queue. Results are always written back into `StepRecord.tool_results` in the original `tool_calls` order.
+> Regular tool calls within a single step are **executed sequentially** through `Tool` in `tool_calls` order. Built-in delegation calls handled natively by `Orchestrator` are split by mode: read-only `worker` calls (fresh or resumed) and `delegate_task` in `Standard` sessions may be **spawned in parallel** as child Runs, while `worker` calls with `mode = "write"` stay in the serial queue. Results are always written back into `StepRecord.tool_results` in the original `tool_calls` order.
 
 ```text
 SessionRole = Standard | Manager | Worker   // Run-level orchestration role; defaults to Standard

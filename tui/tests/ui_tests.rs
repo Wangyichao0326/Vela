@@ -2740,10 +2740,14 @@ fn provider_form_shows_input_box_and_masked_cursor() -> Result<(), &'static str>
             ..PickerState::default()
         },
     });
-    for _ in 0..3 {
+    for event in [
+        OverlayEvent::Cursor { left: false },
+        OverlayEvent::Confirm,
+        OverlayEvent::Confirm,
+    ] {
         let _ = handler.handle_at(
             &mut store,
-            StateEvent::Input(InputEvent::Overlay(OverlayEvent::Confirm)),
+            StateEvent::Input(InputEvent::Overlay(event)),
             origin,
         );
     }
@@ -2783,6 +2787,54 @@ fn provider_form_shows_input_box_and_masked_cursor() -> Result<(), &'static str>
         filled.cell(cursor).map(ratatui::buffer::Cell::symbol),
         Some("│")
     );
+    Ok(())
+}
+
+#[test]
+fn model_search_opens_the_role_menu_and_escape_returns_to_the_query() -> Result<(), &'static str> {
+    let origin = Instant::now();
+    let mut store = AppStore::with_tui_config(TuiConfig::default());
+    store.config.language_override = Some(UiLanguage::Chinese);
+    store.config.models.push(ModelDescriptor {
+        provider: "beta".into(),
+        model_id: "flash".into(),
+        display_name: None,
+        capabilities: ModelCapabilities::default(),
+    });
+    store.config.hybrid.worker = Some("beta/flash".into());
+    store.ui_view.overlay = Some(ActiveOverlay::ModelPicker {
+        picker: PickerState::default(),
+    });
+    let mut visual = VisualRuntime::with_seed_and_origin(1, origin, ColorDepth::TrueColor);
+    let (mut translator, _) = InputTranslator::new(store.config.tui_config.input.clone());
+    let handler = StateHandler::new();
+    let hits = HitMap::new();
+    let mut press = |store: &mut AppStore, code| {
+        let raw = RawInput::key_press(code, KeyModifiers::NONE);
+        let event = translator
+            .translate_at(raw, &store.to_input_context(&hits), origin)
+            .ok_or("missing model picker key")?;
+        let effects = handler.handle_at(store, StateEvent::Input(event), origin);
+        assert_eq!(effects, [] as [StateEffect; 0]);
+        Ok::<_, &'static str>(())
+    };
+    for ch in "fl ".chars() {
+        press(&mut store, KeyCode::Char(ch))?;
+    }
+    let (menu, _) = render_to_buffer(90, 24, &store, &mut visual, origin);
+    let text = buffer_all_text(&menu);
+    assert!(text.contains("模型 / 选择角色"));
+    assert!(text.contains("beta · flash"));
+    assert!(text.contains("设为 Manager"));
+    assert!(text.contains("取消 Worker"));
+    press(&mut store, KeyCode::Esc)?;
+    let (list, _) = render_to_buffer(90, 24, &store, &mut visual, origin);
+    let text = buffer_all_text(&list);
+    assert!(text.contains("› fl"));
+    assert!(text.contains("Space 角色"));
+    press(&mut store, KeyCode::Enter)?;
+    assert!(store.ui_view.overlay.is_none());
+    assert_eq!(store.config.hybrid.worker.as_deref(), Some("beta/flash"));
     Ok(())
 }
 
@@ -3028,10 +3080,10 @@ fn workspace_list_overlays_share_the_completion_anchor_and_canvas() -> Result<()
             );
             if is_model_picker {
                 assert_eq!(
-                    find_row_col(&buf, modal.y + 2, "provider-1"),
+                    find_row_col(&buf, modal.y + 4, "provider-1"),
                     Some(modal.x + 4)
                 );
-                let y = modal.y + 3;
+                let y = modal.y + 5;
                 assert_eq!(find_row_col(&buf, y, "┃ 🧠  model-1"), Some(modal.x + 2));
                 assert_ne!(buf[(modal.x + 2, y)].fg, buf[(modal.x + 7, y)].fg);
                 assert_eq!(buf[(modal.x + 7, y)].bg, buf[(modal.x, y)].bg);

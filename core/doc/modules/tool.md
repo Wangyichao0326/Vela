@@ -229,7 +229,7 @@ A `spawn_blocking` closure already running in Tokio cannot be interrupted merely
 | `discover_tools` | Read-only | Searches by keyword and `offset`, returning up to 8 full Schemas per page, `next_offset`, and loaded names |
 | `invoke_tool` | Determined by target | Orchestrator resolves `name` and `arguments`, validates the discovered extension, and submits the real name and arguments for adjudication |
 | `delegate_task` | Read-only (handled by `Orchestrator`) | Standard-mode read-only delegation; spawns single-layer read-only `SubAgent`s for parallel research (hidden in hybrid `Manager` sessions) |
-| `worker` | `ReadOnly` / `Mutating` (handled by `Orchestrator`) | Hybrid delegation tool routed to `[hybrid].worker`; accepts `task`, optional `mode` (`"read_only"` \| `"write"`), optional `resume` (`agent_id` to continue an existing child session and upgrade a survey directly into edits), and optional `thinking_effort`. Fresh `read_only` calls run in parallel; `write` or `resume` calls run serially. Hidden outside `Manager` sessions |
+| `worker` | `ReadOnly` / `Mutating` (handled by `Orchestrator`) | Hybrid delegation tool routed to `[hybrid].worker`; accepts `task`, optional `mode` (`"read_only"` \| `"write"`), optional `resume` (`agent_id` to continue an existing child session and upgrade a survey directly into edits), and optional `thinking_effort`. Read-only calls (fresh or resumed) run in parallel; `write` calls run serially. Hidden outside `Manager` sessions |
 | `discover_skills` | Read-only (handled by `Skill`) | Paginated discovery of locally available Agent Skills metadata |
 | `activate_skill` | Handled by `Skill` (requires approval) | Activates the specified skill and injects its body into the current Run |
 

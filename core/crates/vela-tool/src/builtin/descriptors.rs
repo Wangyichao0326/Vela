@@ -316,7 +316,7 @@ fn worker_schema() -> ToolSchema {
             "so the same worker reads, edits, and verifies without redundant re-reads; ",
             "use mode=\"read_only\" (default) for parallel independent surveys. ",
             "A successful result contains the exact agent_id in [agent_id=...] for later reuse. ",
-            "Omit resume to create a new worker; to continue one, pass only the exact agent_id from a prior worker result in this conversation (never invent, guess, or pass placeholders or null). ",
+            "Omit resume to create a new worker (`null` and placeholder strings such as `none` are also treated as omitted); to continue one, pass only the exact agent_id from a prior worker result in this conversation (never invent or guess an agent_id). ",
             "Unknown or foreign agent_ids fail and no worker is started. ",
             "mode defaults to read_only on every call including resume, so set mode=\"write\" on every call that needs changes. Nested delegation is disabled."
         )
@@ -336,12 +336,12 @@ fn worker_parameters() -> JsonSchema {
             "mode": {
                 "type": "string",
                 "enum": ["read_only", "write"],
-                "description": "Optional (omit for read_only). Defaults to read_only on every call, including resume. Only write permits edits and mcp__ tools within policy. Fresh read_only calls run in parallel. Writes and all resumes run serially."
+                "description": "Optional (omit for read_only). Defaults to read_only on every call, including resume. Only write permits edits and mcp__ tools within policy. Read-only calls (fresh or resumed) run in parallel with each other; mode=\"write\" calls run serially."
             },
             "resume": {
-                "type": "string",
+                "type": ["string", "null"],
                 "minLength": 1,
-                "description": "Omit to create a new worker. To continue, pass ONLY the exact non-whitespace-padded agent_id returned in [agent_id=...] of a prior worker result in this conversation (never invent/guess, no placeholders, no null). Unknown or foreign IDs fail and start no worker. Permissions come from this call's mode."
+                "description": "Optional. Omit (or pass null / placeholder values such as none or initial) to create a new worker. To continue, pass ONLY the exact non-whitespace-padded agent_id returned in [agent_id=...] of a prior worker result in this conversation. Unknown or foreign IDs fail and start no worker. Permissions come from this call's mode."
             },
             "thinking_effort": {
                 "type": "string",
@@ -493,10 +493,18 @@ mod tests {
         assert!(worker.is_valid(&create_explicit_effort));
         assert!(worker.is_valid(&with_resume));
         assert!(worker.is_valid(&resume_no_effort));
+        for placeholder_resume in [
+            serde_json::json!(null),
+            serde_json::json!("none"),
+            serde_json::json!(" Initial "),
+            serde_json::json!("null"),
+        ] {
+            let call = serde_json::json!({"task": "scan", "resume": placeholder_resume});
+            assert!(worker.is_valid(&call), "expected valid: {call}");
+        }
         for invalid in [
             serde_json::json!({"task": "x", "mode": "invalid"}),
             serde_json::json!({"task": "x", "resume": ""}),
-            serde_json::json!({"task": "x", "resume": null}),
             serde_json::json!({"task": "x", "mode": null}),
             serde_json::json!({"task": "x", "thinking_effort": null}),
             serde_json::json!({"task": "x", "action": "create"}),

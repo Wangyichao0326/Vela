@@ -3,7 +3,9 @@
 use std::collections::VecDeque;
 
 use vela_protocol::contracts::config::HybridRoleRoute;
-use vela_protocol::contracts::tool::{DELEGATE_TASK, WORKER_TOOL, WorkerMode};
+use vela_protocol::contracts::tool::{
+    DELEGATE_TASK, WORKER_TOOL, WorkerMode, is_worker_resume_placeholder,
+};
 use vela_protocol::{
     ModelFacingError, ProfileSnapshot, SessionId, SessionRole, ThinkingEffort, ToolArguments,
     ToolCall, ToolFilter, ToolResult,
@@ -30,11 +32,26 @@ fn worker_is_serial(call: &ToolCall) -> bool {
     map.get("mode")
         .and_then(serde_json::Value::as_str)
         .is_some_and(|m| m == "write")
-        || map.contains_key("resume") && !map.get("resume").is_some_and(serde_json::Value::is_null)
+}
+
+/// Extracts the exact `resume` `agent_id` from raw `worker` arguments for error annotations.
+///
+/// JSON `null`, placeholder strings, padded strings, and invalid values yield `None`; real
+/// session IDs are returned unchanged and never trimmed.
+pub(crate) fn raw_resume_agent_id(args: &ToolArguments) -> Option<SessionId> {
+    let ToolArguments::Valid(serde_json::Value::Object(map)) = args else {
+        return None;
+    };
+    let raw = map.get("resume")?.as_str()?;
+    if is_worker_resume_placeholder(raw) || raw.is_empty() || raw.trim() != raw {
+        return None;
+    }
+    SessionId::new(raw).ok()
 }
 
 /// Selects ordinary policy slots and parallel read-only delegation slots.
-/// Filesystem calls and serial `worker` calls (`mode = "write"` or `resume`) are queued in `build_normal_queue`.
+/// Filesystem calls and serial `worker` calls (`mode = "write"`) are queued in `build_normal_queue`;
+/// read-only `worker` calls run in parallel whether or not they carry `resume`.
 pub(crate) fn partition_tool_calls(tool_calls: &[ToolCall]) -> (Vec<usize>, Vec<usize>) {
     let mut normal = Vec::new();
     let mut subagents = Vec::new();
@@ -119,7 +136,7 @@ pub(crate) fn prepare_subagent_queue(
     queue
 }
 
-/// Validates a serial `worker` invocation (`mode = "write"` or `resume`) before launch.
+/// Validates a serial `worker` invocation (`mode = "write"`) before launch.
 pub(crate) fn validate_worker_serial_call(
     parent_is_sub_session: bool,
     has_worker: bool,
@@ -227,7 +244,8 @@ pub(crate) fn validate_worker_args(
         }
     };
     let resume = match map.get("resume") {
-        None => None,
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(raw)) if is_worker_resume_placeholder(raw) => None,
         Some(serde_json::Value::String(raw)) if !raw.is_empty() && raw.trim() == raw => {
             Some(SessionId::new(raw.as_str()).map_err(|_| {
                 ModelFacingError::invalid_tool_args(format!(
@@ -368,7 +386,7 @@ pub(crate) fn synthesize_worker_profile(
 }
 
 /// Builds a `VecDeque<PendingNormalTool>` preserving original call order across ordinary tools,
-/// filesystem calls, and serial `worker` executions (`mode = "write"` or `resume`).
+/// filesystem calls, and serial `worker` executions (`mode = "write"`).
 pub(crate) fn build_normal_queue(
     calls: &[ToolCall],
     normal_indices: &[usize],
@@ -431,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn partition_routes_fresh_read_only_parallel_and_write_or_resume_serial() {
+    fn partition_routes_read_only_parallel_and_write_serial() {
         let calls = vec![
             tool_call("1", "worker", json!({"task": "scan a"})),
             tool_call(
@@ -447,17 +465,39 @@ mod tests {
             ),
             tool_call("5", "delegate_task", json!({"task": "legacy"})),
             tool_call("6", "shell", json!({"command": "echo hi"})),
+            tool_call("7", "worker", json!({"task": "null", "resume": null})),
+            tool_call("8", "worker", json!({"task": "none", "resume": " NoNe "})),
+            tool_call(
+                "9",
+                "worker",
+                json!({"task": "initial", "resume": "INITIAL"}),
+            ),
+            tool_call(
+                "10",
+                "worker",
+                json!({"task": "word null", "resume": "null"}),
+            ),
+            tool_call(
+                "11",
+                "worker",
+                json!({"task": "write fresh", "mode": "write", "resume": "none"}),
+            ),
+            tool_call(
+                "12",
+                "worker",
+                json!({"task": "write resume", "mode": "write", "resume": "child-1"}),
+            ),
         ];
         let (normal, parallel) = partition_tool_calls(&calls);
         assert_eq!(normal, vec![5]);
-        assert_eq!(parallel, vec![0, 1, 4]);
+        assert_eq!(parallel, vec![0, 1, 3, 4, 6, 7, 8, 9]);
         let queue = build_normal_queue(
             &calls,
             &normal,
             vec![vela_protocol::contracts::policy::ToolCallVerdict::Allow { matched_rule: None }],
         );
         let slots: Vec<_> = queue.iter().map(|entry| entry.slot_idx).collect();
-        assert_eq!(slots, vec![2, 3, 5]);
+        assert_eq!(slots, vec![2, 5, 10, 11]);
     }
 
     #[test]
@@ -555,6 +595,17 @@ mod tests {
         assert_eq!(fresh.mode, WorkerMode::ReadOnly);
         assert_eq!(fresh.thinking_effort, None);
 
+        // JSON null and placeholder strings are treated exactly like omitted resume.
+        assert_placeholder_resume_is_fresh(&parse);
+
+        // Non-placeholder strings that merely contain a placeholder stay exact session IDs.
+        let named = parse(json!({"task": "follow up", "resume": "none-ish"}))
+            .unwrap_or_else(|e| unreachable!("exact agent_id must be valid: {e}"));
+        assert_eq!(
+            named.resume.as_ref().map(SessionId::as_str),
+            Some("none-ish")
+        );
+
         // Valid resume without effort, and with explicit effort on resume.
         let resumed = parse(json!({"task": "follow up", "resume": "child-1"}))
             .unwrap_or_else(|e| unreachable!("exact agent_id resume must be valid: {e}"));
@@ -577,9 +628,8 @@ mod tests {
                 });
         assert_eq!(create_effort.thinking_effort, Some(ThinkingEffort::Low));
 
-        // Invalid resume values: null, non-string, empty, whitespace-only, padded.
+        // Invalid resume values: non-string, empty, whitespace-only, padded.
         for bad_resume in [
-            json!(null),
             json!(123),
             json!(""),
             json!("   "),
@@ -608,5 +658,54 @@ mod tests {
             });
         assert_eq!(null_opts.mode, WorkerMode::ReadOnly);
         assert_eq!(null_opts.thinking_effort, None);
+    }
+
+    fn assert_placeholder_resume_is_fresh(
+        parse: &impl Fn(serde_json::Value) -> Result<DelegationCall, ModelFacingError>,
+    ) {
+        for placeholder in [
+            json!(null),
+            json!("none"),
+            json!("initial"),
+            json!("null"),
+            json!(" None "),
+            json!("INITIAL"),
+            json!("NuLl"),
+        ] {
+            let fresh = parse(json!({"task": "scan", "resume": placeholder}))
+                .unwrap_or_else(|e| unreachable!("placeholder resume must be omitted: {e}"));
+            assert_eq!(fresh.resume, None, "{placeholder}");
+            assert_eq!(fresh.mode, WorkerMode::ReadOnly, "{placeholder}");
+            assert_eq!(fresh.thinking_effort, None, "{placeholder}");
+        }
+    }
+
+    #[test]
+    fn raw_resume_agent_id_skips_placeholders_and_keeps_exact_ids() {
+        let extract = |v: serde_json::Value| raw_resume_agent_id(&ToolArguments::Valid(v));
+        assert_eq!(
+            extract(json!({"task": "x", "resume": "child-1"}))
+                .as_ref()
+                .map(SessionId::as_str),
+            Some("child-1")
+        );
+        for omitted in [
+            json!(null),
+            json!("none"),
+            json!(" None "),
+            json!("initial"),
+            json!("NULL"),
+            json!(""),
+            json!(" child-1"),
+            json!("child-1 "),
+            json!(7),
+        ] {
+            assert_eq!(
+                extract(json!({"task": "x", "resume": omitted})),
+                None,
+                "{omitted}"
+            );
+        }
+        assert_eq!(extract(json!({"task": "x"})), None);
     }
 }

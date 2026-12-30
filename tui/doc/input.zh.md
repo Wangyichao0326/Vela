@@ -119,7 +119,7 @@ flowchart LR
 |---|---|---|---|
 | **1** | `System`（窗口/粘贴） | 始终 | 处理 `Resize`、`FocusGained/Lost`；`Paste` 仅在允许文本输入时（`Composer` 或可筛选 `Overlay`）转发 |
 | **2** | `Global` 硬拦截 | 始终 | 有文本选区时，`Ctrl+C` 复制，`Esc` 清除。无选区时，默认 `Ctrl+C` 在忙碌时中断任务，空闲时退出。 |
-| **3** | `Overlay`（模态浮层） | `active_overlay != None` | 命令面板、帮助和详情预览可按 `←` 或 `Esc` 关闭。详情与帮助支持 `Up`/`k`/`Down`/`j` 滚动。命令面板与模型选择页支持上下选择、`Enter` 确认与输入筛选 |
+| **3** | `Overlay`（模态浮层） | `active_overlay != None` | 命令面板、帮助和详情预览可按 `←` 或 `Esc` 关闭。详情与帮助支持 `Up`/`k`/`Down`/`j` 滚动。命令面板与模型选择页支持上下浏览与输入筛选。`Enter` 执行命令或关闭模型主列表。模型选择页按 `Space` 选角色，按 `→` 调整思考强度，子菜单按 `Enter` 确认 |
 | **4** | `Approval`（审批接管） | `approval.is_active()` | **单键锁定（含附言编辑）**：响应 `y`（`AllowOnce`）、`n`（`Deny`）、`r`（`BeginDenyNote`）、`a`（`AllowForSession`，仅 `has_scopes` 为真时）、左右选择与 `Enter` 确认、详情键（`d`）；非 `EditingNote` 时允许未冲突的 `CyclePolicyMode` 穿透；`EditingNote` 态支持输入拒绝理由、`Enter` 提交、`Esc` 取消；`Esc` 直接映射为 `InterruptTask` 中断整轮 Run |
 | **5** | `Global` 面板热键 | 未被层 3~4 拦截时 | 响应 `Ctrl+K`（命令面板）、`Ctrl+B`（Session Sidebar）、`Shift+Tab` / `Alt+m`（切换 `PolicyMode`）；全局 `Esc`（`CancelOrDismiss`）优先级低于层 6 补全收起与层 8 焦点返回，作为兜底取消动作；侧边栏打开时 `Esc` 先关闭侧边栏，关闭后才作为兜底取消/中断 |
 | **6** | `Completion`（贴边补全） | 补全展开且焦点位于侧边栏之外 | `Up`/`Down`/`Ctrl+P`/`Ctrl+N` 移动选择，`Tab`/`Enter` 采纳，`Esc` 收起。`/` 命令补全中，`→` 执行命令，`←` 收起候选。可打印字符和 `Backspace` 交给 `Composer` 以便边输入边筛选 |

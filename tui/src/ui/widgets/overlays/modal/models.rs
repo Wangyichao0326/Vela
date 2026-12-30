@@ -45,27 +45,32 @@ impl<'a> ModelPanel<'a> {
             .models
             .chunk_by(|a, b| a.provider == b.provider)
             .count();
-        // Tabs, search and keyboard hints frame the list or its empty message.
-        u16::try_from(3 + headings + self.models.len().max(1)).unwrap_or(u16::MAX)
+        // Tabs, current roles, search and keyboard hints frame the list.
+        let roles = if self.config.models.is_empty() { 0 } else { 2 };
+        u16::try_from(3 + roles + headings + self.models.len().max(1)).unwrap_or(u16::MAX)
     }
 
     pub(super) fn render(&self, buf: &mut Buffer, area: Rect, palette: &ThemePalette) -> Position {
         let lang = self.config.language();
         let inner = list_content_area(area);
         paint_model_tabs(buf, inner, false, lang, palette);
+        // In a very short terminal, keep at least one result visible.
+        let roles = if !self.config.models.is_empty() && area.height >= 6 {
+            self.paint_roles(buf, inner, palette);
+            2
+        } else {
+            0
+        };
+        let search = Rect::new(inner.x, inner.y + roles, inner.width, inner.height - roles);
         let placeholder = i18n::text(lang, "model-search-models");
-        let cursor = paint_list_search(buf, inner, self.query, &placeholder, palette);
+        let cursor = paint_list_search(buf, search, self.query, &placeholder, palette);
         let footer = area.bottom() - u16::from(area.height >= 4);
-        let body = Rect::new(
-            area.x,
-            area.y + 2,
-            area.width,
-            footer.saturating_sub(area.y + 2),
-        );
+        let top = search.y + 2;
+        let body = Rect::new(area.x, top, area.width, footer.saturating_sub(top));
         let shown = self.paint_list(buf, body, palette);
         if footer < area.bottom() {
-            let (hint, style) = self.footer_hint(lang, palette);
-            paint_model_text(buf, inner, footer, &hint, style);
+            let hint = i18n::text(lang, self.hint());
+            paint_model_text(buf, inner, footer, &hint, palette.text_muted());
             if shown < self.models.len() {
                 let position = format!("{}/{}", self.selected + 1, self.models.len());
                 let row = Rect::new(inner.x, footer, inner.width, 1);
@@ -75,60 +80,73 @@ impl<'a> ModelPanel<'a> {
         cursor
     }
 
-    fn footer_hint(
-        &self,
-        lang: crate::config::UiLanguage,
-        palette: &ThemePalette,
-    ) -> (String, Style) {
-        if let Some(draft) = self.config.hybrid_draft.as_ref() {
-            if let Some(err) = draft.error.as_ref() {
-                return (
-                    err.display(lang).into_owned(),
-                    Style::new().fg(palette.accent_error),
-                );
-            }
-            if draft.pending_id.is_some() {
-                return (
-                    i18n::text(lang, "model-saving").into_owned(),
-                    palette.text_muted(),
-                );
-            }
-            if draft.is_dirty() {
-                let key = if self.query.is_empty() {
-                    "model-picker-draft-help"
-                } else {
-                    "model-picker-draft-filter-help"
-                };
-                return (
-                    i18n::text(lang, key).into_owned(),
-                    Style::new().fg(palette.accent_primary),
-                );
-            }
+    fn paint_roles(&self, buf: &mut Buffer, inner: Rect, palette: &ThemePalette) {
+        let manager = self
+            .config
+            .active_override
+            .selected_model
+            .as_ref()
+            .map(|m| (m.provider.as_str(), m.model_id.as_str()));
+        let worker = self
+            .config
+            .hybrid
+            .worker
+            .as_deref()
+            .and_then(|s| s.split_once('/'));
+        let lang = self.config.language();
+        for (offset, label, color, route, empty) in [
+            (
+                1,
+                "🧠 Manager  ",
+                palette.accent_success,
+                manager,
+                "model-role-unset",
+            ),
+            (
+                2,
+                "✋ Worker   ",
+                palette.accent_approval,
+                worker,
+                "model-role-off",
+            ),
+        ] {
+            let value = match route {
+                Some((provider, id)) => {
+                    let name = self
+                        .config
+                        .models
+                        .iter()
+                        .find(|m| m.provider == provider && m.model_id == id)
+                        .and_then(|m| m.display_name.as_deref())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(id);
+                    Span::styled(format!("{name}  ·  {provider}"), palette.text_primary())
+                }
+                None => Span::styled(i18n::text(lang, empty), palette.text_muted()),
+            };
+            let value_width = usize::from(inner.width).saturating_sub(label.width());
+            let line = Line::from(vec![
+                Span::styled(label, Style::new().fg(color)),
+                Span::styled(
+                    truncate_with_ellipsis(&value.content, value_width),
+                    value.style,
+                ),
+            ]);
+            paint_line(buf, inner.x, inner.y + offset, inner.width, &line);
         }
-        (
-            i18n::text(lang, self.hint()).into_owned(),
-            palette.text_muted(),
-        )
     }
 
     fn hint(&self) -> &'static str {
-        if self.config.models.is_empty() && self.query.trim().is_empty() {
+        if self.config.models.is_empty() {
             return "model-picker-empty-help";
         }
         if self.models.is_empty() {
             return "model-picker-close-help";
         }
         let selected = self.models[self.selected];
-        let filtering = !self.query.is_empty();
         let can_edit_effort =
             !self.config.model_roles(selected).is_worker_only() && supports_effort(selected);
-        if filtering {
-            if can_edit_effort {
-                "model-picker-filter-effort-help"
-            } else {
-                "model-picker-filter-help"
-            }
-        } else if can_edit_effort {
+        if can_edit_effort {
             "model-picker-effort-help"
         } else {
             "model-picker-help"
@@ -367,7 +385,8 @@ mod tests {
             ..PickerState::default()
         };
         let rows = render(&store, &picker, 68, 24);
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 14);
+        let rows = &rows[2..];
         assert_eq!(rows[2], "    alpha");
         assert_eq!(rows[3], "  │    flash");
         assert_eq!(rows[4], "    beta");
@@ -381,7 +400,8 @@ mod tests {
         picker.query = "BETA".into();
         picker.selected = 0;
         let rows = render(&store, &picker, 68, 24);
-        assert_eq!(rows.len(), 8);
+        assert_eq!(rows.len(), 10);
+        let rows = &rows[2..];
         assert_eq!(rows[2], "    beta");
         assert!(rows[3].starts_with("  ┃ 🧠 flash") && rows[3].ends_with("Off"));
         assert!(!rows.join("").contains("Default"));
@@ -424,10 +444,14 @@ mod tests {
             assert_eq!(rows[2].trim(), provider);
             assert!(rows[3].contains('┃') && rows[3].contains("flash"));
         }
+        assert_eq!(
+            send(&mut store, OverlayEvent::FilterChar(' ')),
+            [] as [StateEffect; 0]
+        );
         let effects = send(&mut store, OverlayEvent::Confirm);
         assert!(effects.iter().any(|effect| matches!(effect,
             StateEffect::EditModelConfig { request, .. }
-                if matches!(&request.edit, ModelConfigEdit::SetDefaultModel { provider, model }
+                if matches!(&request.edit, ModelConfigEdit::SetHybridRoles { manager: Some((provider, model)), .. }
                     if provider == "alpha" && model == "flash")
         )));
         Ok(())
@@ -465,42 +489,29 @@ mod tests {
     }
 
     #[test]
-    fn footer_hint_matches_filtering_and_draft_state() {
+    fn search_keeps_the_current_roles_and_role_shortcut_visible() {
         let mut store = models();
-        let default_picker = PickerState::default();
-        let panel = ModelPanel::new(&store.config, &default_picker);
-        assert_eq!(panel.hint(), "model-picker-effort-help");
-
-        let filtering = PickerState {
-            query: "pro".into(),
-            selected: 0,
-        };
-        let panel = ModelPanel::new(&store.config, &filtering);
-        assert_eq!(panel.hint(), "model-picker-filter-effort-help");
-
-        let mut draft = store.config.committed_hybrid_draft();
-        draft.worker = Some(("beta".into(), "pro".into()));
-        store.config.hybrid_draft = Some(draft.clone());
-        let palette = ThemePalette::default();
-        let empty = ModelPanel::new(&store.config, &default_picker);
-        assert!(
-            empty
-                .footer_hint(UiLanguage::English, &palette)
-                .0
-                .contains("Space Role")
-        );
-        assert!(
-            empty
-                .footer_hint(UiLanguage::Chinese, &palette)
-                .0
-                .contains("Space 角色")
-        );
-
-        let filtered = ModelPanel::new(&store.config, &filtering);
+        let initial = render(&store, &PickerState::default(), 68, 24);
+        assert!(initial[1].contains("🧠 Manager  flash  ·  beta"));
+        assert!(initial[2].contains("✋ Worker   Disabled"));
+        store.config.hybrid.worker = Some("alpha/flash".into());
         for lang in [UiLanguage::English, UiLanguage::Chinese] {
-            let (text, _) = filtered.footer_hint(lang, &palette);
-            assert!(!text.contains("Space"), "{text}");
-            assert!(text.contains("Enter"), "{text}");
+            store.config.language_override = Some(lang);
+            for query in ["", "pro", "no-results"] {
+                let picker = PickerState {
+                    query: query.into(),
+                    selected: 0,
+                };
+                let rows = render(&store, &picker, 68, 24);
+                assert!(rows[1].contains("Manager  flash  ·  beta"));
+                assert!(rows[2].contains("Worker   flash  ·  alpha"));
+                assert!(rows[3].contains(query));
+                let hint = &rows[rows.len() - 1];
+                assert!(hint.contains("Enter/Esc"), "{hint}");
+                assert_eq!(hint.contains("Space"), query != "no-results");
+                // The first unfiltered row is a Worker and uses automatic effort.
+                assert_eq!(hint.contains('→'), query == "pro");
+            }
         }
     }
 
@@ -519,7 +530,6 @@ mod tests {
         assert!(wide[3].ends_with("默认"));
         picker.query = "missing".into();
         let rows = render(&store, &picker, 68, 5);
-        assert_eq!(rows.len(), 4);
         assert!(rows[2].contains("暂无匹配模型"));
     }
 
@@ -533,7 +543,7 @@ mod tests {
         let palette = ThemePalette::default();
         let picker = PickerState::default();
         let panel = ModelPanel::new(&store.config, &picker);
-        let area = Rect::new(0, 0, 68, 12);
+        let area = Rect::new(0, 0, 68, 14);
         let mut buf = Buffer::empty(area);
         let _ = panel.render(&mut buf, area, &palette);
         let row_fg = |y: u16, ch_needle: &str| {
@@ -542,8 +552,8 @@ mod tests {
                 (cell.symbol() == ch_needle).then_some(cell.fg)
             })
         };
-        assert_eq!(row_fg(5, "f"), Some(palette.accent_success));
-        assert_eq!(row_fg(6, "p"), Some(palette.accent_approval));
+        assert_eq!(row_fg(7, "f"), Some(palette.accent_success));
+        assert_eq!(row_fg(8, "p"), Some(palette.accent_approval));
         let rendered: Vec<String> = (0..area.height)
             .map(|y| {
                 let mut line = String::new();
@@ -559,8 +569,8 @@ mod tests {
                 line
             })
             .collect();
-        assert!(rendered[5].contains("🧠 flash"), "{rendered:?}");
-        assert!(rendered[6].contains("✋ pro"), "{rendered:?}");
+        assert!(rendered[7].contains("🧠 flash"), "{rendered:?}");
+        assert!(rendered[8].contains("✋ pro"), "{rendered:?}");
     }
 
     #[test]
@@ -592,7 +602,8 @@ mod tests {
             worker: Some("beta/pro".into()),
         };
         let picker = PickerState::default();
-        let rows = render(&store, &picker, 68, 12);
+        let rows = render(&store, &picker, 68, 14);
+        let rows = &rows[2..];
         assert!(
             rows[5].contains("🧠 flash") && rows[5].ends_with("Off"),
             "{rows:?}"

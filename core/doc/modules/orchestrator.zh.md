@@ -22,7 +22,7 @@
 
 - **负责**：
   1. **会话串行门禁**：维护活跃会话锁表，确保同一 `session_id` 在同一时刻最多运行一个活跃 `Run`，不同会话天然并发。
-  2. **显式 Step 状态机推进**：按“输入落盘 → 上下文组装 → 模型推理 →（若有工具）分流（普通工具整批审批后串行执行；全新只读 `worker` / `delegate_task` 委托免审免 `Tool` 直接并行派生子 Run，带 `mode = "write"` 或 `resume` 的 `worker` 进入串行队列）→ 原子提交 Step”推进单轮循环。
+  2. **显式 Step 状态机推进**：按“输入落盘 → 上下文组装 → 模型推理 →（若有工具）分流（普通工具整批审批后串行执行；只读 `worker` / `delegate_task` 委托（全新或续聊）免审免 `Tool` 直接并行派生子 Run，带 `mode = "write"` 的 `worker` 进入串行队列）→ 原子提交 Step”推进单轮循环。
   3. **Run 级配置冻结与优先级解析**：在启动阶段按 `RunStart.profile_id` > `SessionMeta.default_profile_id` > `Config.core.default_profile` 顺序解析并冻结 `ProfileSnapshot`。
   4. **步数熔断**：强制执行 `ProfileSnapshot.max_steps` 硬上限；不设 Run 级墙钟总超时，长任务可持续推进直至模型不再请求工具或 `max_steps` 用尽。
   5. **中途取消与历史合法性收口**：优先响应 `RunCancel` / `Shutdown`，按“是否已产生工具副作用”边界决定丢弃半步或补齐取消态 `StepRecord` 落盘，并向并行在途的所有子 Run 级联取消，随后释放会话锁。
@@ -221,13 +221,13 @@ StepPhase
 ├── AssemblingContext                      // 等待 ContextAssemble 回信
 ├── GeneratingModel                        // 等待 ModelGenerate 回信
 ├── CheckingPolicy { assistant_msg, usage } // 等待普通工具批次的 PolicyCheck 回信（无普通工具时跳过）
-├── ExecutingTools {                       // 分组调度 tool_calls[0..N]：普通工具、工作区计划与带 `mode = "write"` 或 `resume` 的 `worker` 进串行队列；全新只读委派按并发上限分批并行派生
+├── ExecutingTools {                       // 分组调度 tool_calls[0..N]：普通工具、工作区计划与带 `mode = "write"` 的 `worker` 进串行队列；只读委派（全新或续聊）按并发上限分批并行派生
 │       assistant_msg, usage,
 │       verdicts,                          // 仅覆盖普通工具索引（不含 `files`/`edit` 与委派）
 │       results: Vec<Option<ToolResult>>,  // 按原始 tool_calls 索引填槽
 │       pending_normal: VecDeque<PendingNormalTool>, // 按调用顺序的串行队列：Ordinary(verdict) | Filesystem | WorkerSerial
 │       in_flight_normal: Option<usize>,   // 当前在途串行槽位索引
-│       pending_children: VecDeque<usize>, // 受单步并行上限排队的待派生全新只读委派槽位
+│       pending_children: VecDeque<PendingSubAgent>, // 受单步并行上限排队的只读委派槽位（全新或续聊）
 │       commit_in_flight: bool,            // 防止多次并行完成触发重叠 SessionCommitStep
 │       active_children: HashMap<u64, ChildTaskState>, // 在途子任务 (Spawning { slot_idx, task, mode, resume, thinking_effort, role, child_session_id } | Running { mode, child_session_id })
 │       active_child_runs: HashMap<RunId, u64>         // 子 RunId -> 任务标识映射
@@ -249,21 +249,21 @@ StepPhase
      - **`FinishReason::ToolCalls` 但 `tool_calls` 为空**：视为上游协议异常，按 `SystemError::ModelProviderError` 终止发布 `RunFailed`。
      - **存在 `tool_calls`（`ToolCalls` / `Stop` / `Length` 截断参数）**：检查当前 `step_index >= profile.max_steps`：
        - **已达上限**：**不再送审也不执行这批工具**，避免产生无法交回模型收尾的半截副作用，直接以 `SystemError::MaxStepsExceeded` 终止本轮（保留上一完整合法 Step 边界），调 `SessionFinishRun`、释放锁并发布 `RunFailed`。
-       - **未达上限**：将 `tool_calls` 中的**普通工具**（经 `PolicyCheck` 整批审批）、**工作区计划调用**（`files` / `edit`，由文件系统预检流水线授权）与**内建委派调用**（全新只读 `worker` / `delegate_task` 并行，带 `mode = "write"` 或 `resume` 的 `worker` 串行）分流：
+       - **未达上限**：将 `tool_calls` 中的**普通工具**（经 `PolicyCheck` 整批审批）、**工作区计划调用**（`files` / `edit`，由文件系统预检流水线授权）与**内建委派调用**（只读 `worker`（全新或续聊）/ `delegate_task` 并行，带 `mode = "write"` 的 `worker` 串行）分流：
          - 若存在普通工具：进入 `CheckingPolicy`（允许人工无限等待审批），仅携带普通工具子集向 `Policy` 发送整批 `PolicyCheck`；
          - 若不存在普通工具：跳过 `CheckingPolicy` 直接进入 `ExecutingTools`。
 2. **串行队列与按角色的委派调度**：
-   - 进入 `ExecutingTools` 后，按原始 `tool_calls` 顺序将所有串行项（普通工具、`files` / `edit` 工作区计划、串行 `worker` 调用）放入 `pending_normal`（每次仅取队首 1 项执行），同时将全新只读委派调用（`mode = "read_only"` 且无 `resume` 的 `worker`，或 `Standard` 会话的 `delegate_task`）作为一组**并行派生**（结果各自按原始 `slot_idx` 写回 `results`，天然保留原序）：
+   - 进入 `ExecutingTools` 后，按原始 `tool_calls` 顺序将所有串行项（普通工具、`files` / `edit` 工作区计划、`mode = "write"` 的 `worker` 调用）放入 `pending_normal`（每次仅取队首 1 项执行），同时将只读委派调用（`mode = "read_only"` 或省略的 `worker`，包括 `resume`，或 `Standard` 会话的 `delegate_task`）作为一组**并行派生**（结果各自按原始 `slot_idx` 写回 `results`，天然保留原序）：
      - **串行队列（按调用顺序逐个执行）**：
        - 若 `verdict` 为 `Deny { reason }`：不调用 `Tool`，直接将 `PolicyDenied` 写入 `results[idx]` 并取下一项；
        - 若 `verdict` 为 `Allow`（普通工具）：标记 `in_flight_normal = Some(idx)`，向 `Tool` 发送单条 `ToolExecute`（透传 `profile.tool_allowlist` 与本轮 `CancellationToken`），收到回信后写入 `results[idx]` 再推进下一项；
        - `files` / `edit` 项走工作区预检、授权与执行流水线（子会话不得新增工作区根：`parent_run_id.is_some()` 时 `workspace_add` 直接以 `PolicyDenied` 拒结）；
-       - `WorkerSerial` 项先校验调用（单层守卫、已配置 `hybrid.worker`、白名单），再在 `Orchestrator` 内直接拉起 **`Worker` 子 Run**（`allow_write = (mode == Write)`）。若传入 `resume`，`Orchestrator` 先获取待定会话锁并通过 `SessionLoad` 校验 `meta.parent_session_id == Some(parent.session_id)` 与 `meta.root_session_id == parent.root_session_id`，继续使用原会话的历史和仍然有效的 `[version=...]` 标签。每次需要修改文件时都要显式传入 `mode = "write"`，包括后续修复。即使上一轮可写，本轮省略 `mode` 也默认为 `read_only`。省略 `resume` 即创建新 Worker；显式传入 `resume` 时必须是非空、无首尾空白的精确 `agent_id` 字符串（不允许 `null`）。未知（`SessionNotFound`）或不属于本会话的 agent_id 会返回 `InvalidToolArgs`（模型可通过改传正确 agent_id 或省略 `resume` 恢复）且不启动任何 worker，会话忙/锁冲突则返回可重试的 `SubAgentFailed`（消息说明未启动 worker）。省略 `mode` 默认为 `read_only`、省略 `thinking_effort` 走默认（两者的 `null` 也按省略处理）；`thinking_effort` 在新建和续聊时均生效。`WorkerSerial` 调用与其他串行工具一样占用 `in_flight_normal`，因此可写或续聊的 Worker 不会与其他串行工具或彼此重叠，但可与同一 step 在途的全新只读子 Run 重叠。命中全局 `core.max_active_runs` 上限时直接返回可重试的 `SubAgentFailed` 而不排队；
-     - **只读委派组（全新只读 `worker` / `delegate_task`，全部合法项并行派生，不经过 `Tool`）**：
+       - `WorkerSerial` 项先校验调用（单层守卫、已配置 `hybrid.worker`、白名单），再在 `Orchestrator` 内直接拉起 **`Worker` 子 Run**（`allow_write = (mode == Write)`）。若串行调用传入 `resume`，同样执行加载、归属与忙碌检查。每次需要修改文件时都要显式传入 `mode = "write"`，包括后续修复。即使上一轮可写，本轮省略 `mode` 也默认为 `read_only`。省略 `resume` 即创建新 Worker；`null` 与占位字符串（`none`、`initial`、`null`，不区分大小写、忽略首尾空白）同样按省略处理，其余显式传入的 `resume` 必须是非空、无首尾空白的精确 `agent_id` 字符串。未知（`SessionNotFound`）或不属于本会话的 agent_id 会返回 `InvalidToolArgs`（模型可通过改传正确 agent_id 或省略 `resume` 恢复）且不启动任何 worker，会话忙/锁冲突则返回可重试的 `SubAgentFailed`（消息说明未启动 worker）。省略 `mode` 默认为 `read_only`、省略 `thinking_effort` 走默认（两者的 `null` 也按省略处理）；`thinking_effort` 在新建和续聊时均生效。`WorkerSerial` 调用与其他串行工具一样占用 `in_flight_normal`，因此写模式 Worker 不会与其他串行工具或彼此重叠，但可与同一 step 在途的只读子 Run 重叠。命中全局 `core.max_active_runs` 上限时直接返回可重试的 `SubAgentFailed` 而不排队；
+      - **只读委派组（只读 `worker`（全新或续聊）/ `delegate_task`，全部合法项并行派生，不经过 `Tool`）**：
        1. **单层与白名单守卫**：若当前 Run 本身已是子 Run（`parent_run_id.is_some()`），或父 `profile.tool_allowlist` 未允许委派（混合 `Manager` 会话为 `worker`；`Standard` 会话为 `delegate_task`），不创建子会话，直接写入 Tier 1 `ToolNotFound`；
        2. **本地参数校验**：校验任务指令入参（以及 `worker` 的可选 `mode`、`resume`、`thinking_effort`），不合法直接写入 Tier 1 `InvalidToolArgs`；
        3. **子 Profile 合成**：混合运行将 `Worker` 子会话路由到 `hybrid.worker`，按 `ThinkingCapability` 校验/收敛 Manager 传入的可选 `thinking_effort`（省略时走供应商自动档 `None`），沿用父 Profile 的运行设置并排除 `system_prompt`（`read_only` 与 `write` 轮次保持相同的 `tool_allowlist` 以在 `resume` 时命中前缀缓存，并在每条任务消息首行附加 `[mode=read_only]` / `[mode=write]`）；`Standard` 运行仍走 `core.subagent_profile` 路径，`policy_mode = max_strict(parent.policy_mode, child.policy_mode)`，并继续通过 `tool_allowlist` 去掉 `edit`。无论哪种路径，基础 `files` 和 `shell` 始终可用，`allow_write == false` 时 `Orchestrator` 在运行期以 `PolicyDenied` 硬拒 `edit` 与 `mcp__*`，**所有子会话都禁止任何委派工具**，其余可选工具取“角色基线 ∩ 父 `tool_allowlist` ∩ 子 `tool_allowlist`”交集（配置了 `subagent_profile` 时再取交集）；
-       4. **有界并行创建并拉起子 Run**：对组内全部合法全新只读项按 `core.max_concurrent_subagents_per_step` 上限（如默认 `4`）并发向 `Session` 发送 `SessionCreate`（同时受全局 `core.max_active_runs` 约束，超出部分暂存于 `pending_children` 随子 Run 完成滚动补位）→ 继承 `root_session_id` 与 `working_directory`，写入 `parent_session_id`、`parent_run_id` → 合成上述子 `ProfileSnapshot` → 在 `Orchestrator` 内直接分配 `child_run_id`、登记 `SessionLocks` 与 `ActiveRuns[child_run_id]`（标记 `parent_link = Some((parent_run_id, slot_idx))`、`role = Worker | Standard`、`allow_write`，仅根 Run 携带新的 `HybridSnapshot`）→ 广播子 Run 的 `RunStarted` 并落盘任务输入。底层 LLM 请求并发与排队上限由 `Model` 按 Provider 透明管控；
+       4. **有界并行创建并拉起子 Run**：对组内全部合法全新只读项并发向 `Session` 发送 `SessionCreate`，对合法续聊只读项先获取待定会话锁并发送 `SessionLoad`（校验 `meta.parent_session_id == Some(parent.session_id)` 与 `meta.root_session_id == parent.root_session_id`，会话忙则快速失败），均按 `core.max_concurrent_subagents_per_step` 上限（如默认 `4`）并发（同时受全局 `core.max_active_runs` 约束，超出部分（含续聊只读项）暂存于 `pending_children` 随子 Run 完成滚动补位）→ 继承 `root_session_id` 与 `working_directory`，写入 `parent_session_id`、`parent_run_id` → 合成上述子 `ProfileSnapshot` → 在 `Orchestrator` 内直接分配 `child_run_id`、登记 `SessionLocks` 与 `ActiveRuns[child_run_id]`（标记 `parent_link = Some((parent_run_id, slot_idx))`、`role = Worker | Standard`、`allow_write`，仅根 Run 携带新的 `HybridSnapshot`）→ 广播子 Run 的 `RunStarted` 并落盘任务输入。底层 LLM 请求并发与排队上限由 `Model` 按 Provider 透明管控；
        5. **有界并行，无总超时预算调整**：启动该批并行子 Run 时不调整父 Run 的任何计时参数；子 Run 各自独立推进，父 Run 仅在内存中等待子 Run 收口（无墙钟总超时，长任务可自然持续）。
        6. **内存直连收口**：任一子 Run 在 `Orchestrator` 内部走到最终 `SessionCommitStep` `Ack`、完成 `SessionFinishRun` 并释放自身锁后，直接按 `parent_link` 在内存中向父 `RunState.results[slot_idx]` 写入结果——成功时直接取内存中的子 Run 最终 `assistant_message` 文本构造 `ToolOutcome::Success`（`worker` 调用在首行附加 `[agent_id=<child_session_id>]` 供 `Manager` 后续 `resume`）；启动或执行失败返回 `SubAgentFailed`，取消返回不可重试的 `ToolCancelled` 并在消息中保留原因——凡已存在子会话的 `worker` 调用同样在首行附加 `[agent_id=<child_session_id>]`，以便主 Agent 恢复续聊。
    - **合并式 `SessionCommitStep` 原地更新**：每当一个普通工具完成或一个并发子 Run 收口，若此时 `commit_in_flight == false`，立即发起 `SessionCommitStep`（未完成槽位暂填未完成占位结果且 `status = InProgress`——注意不填 `ToolCancelled`，若期间发生进程崩溃，重启时由 `Session` 统一将未完成占位转为 `ToolInterrupted` 与 `StepStatus::Interrupted`）；若期间已有落盘在途，先更新内存 `results[idx]`，待上次 `Ack` 返回后合并提交最新状态。

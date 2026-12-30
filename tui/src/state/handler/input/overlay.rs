@@ -9,7 +9,7 @@ use crate::state::store::config::POLICY_MODES;
 use crate::state::store::model_menu::{Page, supports_effort};
 use crate::state::store::{ActiveOverlay, AppStore};
 
-use super::super::command::{execute_command, select_model, set_policy};
+use super::super::command::{execute_command, set_policy};
 use super::wrap_index;
 
 pub(super) fn handle_overlay(
@@ -23,9 +23,6 @@ pub(super) fn handle_overlay(
         store.ui_view.overlay,
         Some(ActiveOverlay::ModelPicker { .. })
     );
-    if in_model_picker && super::hybrid::is_saving(store) {
-        return;
-    }
     match store.ui_view.overlay {
         Some(ActiveOverlay::SessionActions(_)) => {
             return super::super::session_actions::handle_dialog(store, event, now, effects);
@@ -39,14 +36,13 @@ pub(super) fn handle_overlay(
         _ => {}
     }
     match event {
-        OverlayEvent::Close => {
-            super::hybrid::discard_draft(store);
-            store.ui_view.overlay = None;
-        }
+        OverlayEvent::Close => store.ui_view.overlay = None,
         OverlayEvent::SelectPrev => move_overlay_selection(store, -1),
         OverlayEvent::SelectNext => move_overlay_selection(store, 1),
         OverlayEvent::FilterChar(' ') if in_model_picker => {
-            handle_model_picker_space(store, commands);
+            if let Some(model) = focused_model(store) {
+                super::model_menu::open(store, Page::Role(model));
+            }
         }
         OverlayEvent::FilterChar(ch) => update_overlay_filter(store, commands, Some(ch)),
         OverlayEvent::FilterBackspace => update_overlay_filter(store, commands, None),
@@ -57,7 +53,6 @@ pub(super) fn handle_overlay(
             }
         }
         OverlayEvent::Tab { .. } if in_model_picker => {
-            super::hybrid::discard_draft(store);
             super::model_menu::open(store, Page::Manage);
         }
         OverlayEvent::Tab { backward } => {
@@ -65,7 +60,13 @@ pub(super) fn handle_overlay(
         }
         OverlayEvent::OpenModelEffort => open_model_effort(store, now, effects),
         OverlayEvent::Cursor { left } if in_model_picker => {
-            handle_model_picker_cursor(store, commands, left, now, effects);
+            if left {
+                store.ui_view.overlay = None;
+            } else if store.config.models.is_empty() {
+                super::model_menu::open(store, Page::Manage);
+            } else {
+                open_model_effort(store, now, effects);
+            }
         }
         OverlayEvent::ScrollLines(delta) => scroll_model_picker(store, isize::from(delta)),
         OverlayEvent::PageUp => scroll_model_picker(store, -8),
@@ -82,33 +83,15 @@ pub(super) fn handle_overlay(
     }
 }
 
-fn handle_model_picker_space(store: &mut AppStore, commands: CommandRegistry) {
-    let empty_query = match store.ui_view.overlay.as_ref() {
-        Some(ActiveOverlay::ModelPicker { picker }) => picker.query.is_empty(),
-        _ => false,
+fn focused_model(store: &AppStore) -> Option<vela_protocol::contracts::model::ModelDescriptor> {
+    let Some(ActiveOverlay::ModelPicker { picker }) = store.ui_view.overlay.as_ref() else {
+        return None;
     };
-    if empty_query {
-        super::hybrid::cycle_focused_role(store);
-    } else {
-        update_overlay_filter(store, commands, Some(' '));
-    }
-}
-
-fn handle_model_picker_cursor(
-    store: &mut AppStore,
-    commands: CommandRegistry,
-    left: bool,
-    now: Instant,
-    effects: &mut Vec<StateEffect>,
-) {
-    if left {
-        super::hybrid::discard_draft(store);
-        store.ui_view.overlay = None;
-    } else if store.config.models.is_empty() {
-        confirm_overlay(store, commands, now, effects);
-    } else {
-        open_model_effort(store, now, effects);
-    }
+    store
+        .config
+        .matching_models(&picker.query)
+        .nth(picker.selected)
+        .cloned()
 }
 
 fn scroll_model_picker(store: &mut AppStore, delta: isize) {
@@ -127,15 +110,7 @@ fn scroll_model_picker(store: &mut AppStore, delta: isize) {
 }
 
 fn open_model_effort(store: &mut AppStore, now: Instant, effects: &mut Vec<StateEffect>) {
-    let Some(ActiveOverlay::ModelPicker { picker }) = store.ui_view.overlay.as_ref() else {
-        return;
-    };
-    let Some(model) = store
-        .config
-        .matching_models(&picker.query)
-        .nth(picker.selected)
-        .cloned()
-    else {
+    let Some(model) = focused_model(store) else {
         return;
     };
     if store.config.model_roles(&model).is_worker_only() {
@@ -250,32 +225,14 @@ fn confirm_overlay(
                 execute_command(store, spec, None, now, effects);
             }
         }
-        ActiveOverlay::ModelPicker { picker } => {
-            if super::hybrid::confirm_draft(store, effects) {
-                store.ui_view.overlay = Some(ActiveOverlay::ModelPicker { picker });
-                return;
-            }
-            let model = store
-                .config
-                .matching_models(&picker.query)
-                .nth(picker.selected)
-                .cloned();
-            if let Some(model) = model {
-                select_model(store, &model, now, effects);
-                return;
-            }
-            let empty = store.config.models.is_empty() && picker.query.trim().is_empty();
-            store.ui_view.overlay = Some(ActiveOverlay::ModelPicker { picker });
-            if empty {
-                super::model_menu::open(store, Page::Manage);
-            }
-        }
         ActiveOverlay::PolicyPicker { selected } => {
             if let Some(mode) = POLICY_MODES.get(selected) {
                 set_policy(store, *mode, effects);
             }
         }
-        ActiveOverlay::Extensions { .. }
+        // Confirm only dismisses the model list. Changes require a submenu.
+        ActiveOverlay::ModelPicker { .. }
+        | ActiveOverlay::Extensions { .. }
         | ActiveOverlay::DetailPreview { .. }
         | ActiveOverlay::SessionActions(_)
         | ActiveOverlay::Help { .. }

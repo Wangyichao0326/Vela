@@ -1970,8 +1970,8 @@ async fn model_menu_preset_selection_and_effort_persist_across_reload()
     engine.dispatch(StateEvent::Input(InputEvent::Composer(
         ComposerEvent::Submit,
     )))?;
-    // Empty picker defaults to management. Picking OpenAI focuses the API key field.
-    overlay(&mut engine, OverlayEvent::Confirm)?;
+    // Right opens management in an empty picker. OpenAI focuses the API key field.
+    overlay(&mut engine, OverlayEvent::Cursor { left: false })?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
     for _ in 0..vela_core::auth::providers::OAUTH_PROVIDERS.len() {
         overlay(&mut engine, OverlayEvent::SelectNext)?;
@@ -2127,7 +2127,7 @@ async fn deepseek_preset_is_selectable_and_supports_max_effort()
     engine.dispatch(StateEvent::Input(InputEvent::Composer(
         ComposerEvent::Submit,
     )))?;
-    overlay(&mut engine, OverlayEvent::Confirm)?;
+    overlay(&mut engine, OverlayEvent::Cursor { left: false })?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
     for _ in 0..=vela_core::auth::providers::OAUTH_PROVIDERS.len() {
         overlay(&mut engine, OverlayEvent::SelectNext)?;
@@ -2278,6 +2278,28 @@ async fn deepseek_preset_is_selectable_and_supports_max_effort()
     Ok(())
 }
 
+async fn change_filtered_worker(
+    engine: &mut StateEngine,
+    query: &str,
+    expected: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let manager = engine.store().config.active_override.clone();
+    for ch in query.chars() {
+        overlay(engine, OverlayEvent::FilterChar(ch))?;
+    }
+    overlay(engine, OverlayEvent::FilterChar(' '))?;
+    overlay(engine, OverlayEvent::SelectNext)?;
+    overlay(engine, OverlayEvent::Confirm)?;
+    receive_model_edit(engine).await?;
+    assert_eq!(engine.store().config.hybrid.worker.as_deref(), expected);
+    assert_eq!(engine.store().config.active_override, manager);
+    assert!(matches!(
+        engine.store().ui_view.overlay.as_ref(),
+        Some(ActiveOverlay::ModelPicker { picker }) if picker.query == query && picker.selected == 0
+    ));
+    Ok(())
+}
+
 #[tokio::test]
 async fn model_selection_persists_across_restart() -> Result<(), Box<dyn std::error::Error>> {
     let _core_guard = CORE_TEST_LOCK.lock().await;
@@ -2317,18 +2339,30 @@ models = ["first", "second"]
         Some("first")
     );
 
-    // Switch via /model picker + Enter.
-    for ch in "/model".chars() {
-        engine.dispatch(StateEvent::Input(InputEvent::Composer(
-            ComposerEvent::InsertChar(ch),
-        )))?;
-    }
-    engine.dispatch(StateEvent::Input(InputEvent::Composer(
-        ComposerEvent::Submit,
-    )))?;
+    // Switch via Space and confirm Manager in the role submenu.
+    open_model_picker(&mut engine)?;
     overlay(&mut engine, OverlayEvent::SelectNext)?;
+    overlay(&mut engine, OverlayEvent::FilterChar(' '))?;
     overlay(&mut engine, OverlayEvent::Confirm)?;
     receive_model_edit(&mut engine).await?;
+    assert_eq!(
+        engine
+            .store()
+            .config
+            .active_override
+            .selected_model
+            .as_ref()
+            .map(|m| m.model_id.as_str()),
+        Some("second")
+    );
+    assert!(matches!(
+        engine.store().ui_view.overlay.as_ref(),
+        Some(ActiveOverlay::ModelPicker { picker }) if picker.selected == 1
+    ));
+    change_filtered_worker(&mut engine, "fir", Some("mock/first")).await?;
+    // Enter on the Worker row closes the list without switching the Manager.
+    overlay(&mut engine, OverlayEvent::Confirm)?;
+    assert!(engine.store().ui_view.overlay.is_none());
     assert_eq!(
         engine
             .store()
@@ -2355,6 +2389,12 @@ models = ["first", "second"]
             .map(|m| m.model_id.as_str()),
         Some("second")
     );
+    assert_eq!(
+        restarted_engine.store().config.hybrid.worker.as_deref(),
+        Some("mock/first")
+    );
+    open_model_picker(&mut restarted_engine)?;
+    change_filtered_worker(&mut restarted_engine, "fir", None).await?;
     restarted_engine.shutdown();
     drop(restarted_core);
     Ok(())
@@ -2425,7 +2465,11 @@ models = ["first", "second"]
         !std::fs::read_to_string(tmp.path().join("providers.toml"))?.contains("[providers.local]")
     );
     overlay(&mut engine, OverlayEvent::Confirm)?;
-    overlay(&mut engine, OverlayEvent::Confirm)?;
+    assert!(matches!(
+        engine.store().ui_view.overlay,
+        Some(ActiveOverlay::ModelPicker { .. })
+    ));
+    overlay(&mut engine, OverlayEvent::Cursor { left: false })?;
     assert!(matches!(
         engine.store().ui_view.overlay,
         Some(ActiveOverlay::ModelManager(_))
@@ -2459,7 +2503,7 @@ async fn cycle_policy_and_wait(engine: &mut StateEngine) -> Result<(), Box<dyn s
     Ok(())
 }
 
-fn open_effort_picker(engine: &mut StateEngine) -> Result<(), Box<dyn std::error::Error>> {
+fn open_model_picker(engine: &mut StateEngine) -> Result<(), Box<dyn std::error::Error>> {
     for ch in "/model".chars() {
         engine.dispatch(StateEvent::Input(InputEvent::Composer(
             ComposerEvent::InsertChar(ch),
@@ -2468,8 +2512,12 @@ fn open_effort_picker(engine: &mut StateEngine) -> Result<(), Box<dyn std::error
     engine.dispatch(StateEvent::Input(InputEvent::Composer(
         ComposerEvent::Submit,
     )))?;
-    overlay(engine, OverlayEvent::Cursor { left: false })?;
     Ok(())
+}
+
+fn open_effort_picker(engine: &mut StateEngine) -> Result<(), Box<dyn std::error::Error>> {
+    open_model_picker(engine)?;
+    overlay(engine, OverlayEvent::Cursor { left: false })
 }
 
 async fn boot_effort_test(

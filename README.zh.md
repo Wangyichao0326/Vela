@@ -74,7 +74,7 @@ cd Vela
 ### 第一次使用
 
 1. 启动 `vela`，在欢迎页输入 `/provider` 添加供应商账号（连本地 LM Studio、vLLM、llama.cpp 默认无需密钥）。
-2. 输入 `/model` 选择默认模型；有思考强度选项的模型按 `→` 调整档位。
+2. 输入 `/model`，找到模型后按 `Space`，再按 `Enter` 将它设为主模型。按 `→` 可调整思考强度，按 `Esc` 关闭列表。
 3. 按 `Shift+Tab` 或输入 `/policy` 选择权限模式（默认 `workspace auto`）。
 
 ### 常用启动方式

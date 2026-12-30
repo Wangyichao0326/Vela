@@ -161,7 +161,11 @@ fn worker_summary(args: &JsonValue) -> String {
     } else {
         "read-only"
     };
-    let resume = text(args, "resume", 32).map(|id| format!("resume {id}"));
+    let resume = args["resume"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !crate::contracts::tool::is_worker_resume_placeholder(id))
+        .map(|id| format!("resume {}", single_line(id, 32)));
     join([Some(mode.to_owned()), resume, first_line(args, "task")])
 }
 
@@ -307,6 +311,21 @@ mod tests {
                 "worker",
                 json!({"task": "apply fix", "mode": "write", "resume": "child-1"}),
                 "write · resume child-1 · apply fix",
+            ),
+            (
+                "worker",
+                json!({"task": "survey", "resume": "none"}),
+                "read-only · survey",
+            ),
+            (
+                "worker",
+                json!({"task": "survey", "mode": "write", "resume": " Initial "}),
+                "write · survey",
+            ),
+            (
+                "worker",
+                json!({"task": "survey", "resume": null}),
+                "read-only · survey",
             ),
             (
                 "delegate_task",

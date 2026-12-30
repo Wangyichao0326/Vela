@@ -52,9 +52,14 @@ After clearing search, "Preset Catalog" shows the count of available providers a
 
 Refreshing only writes to the cache. Already enabled models automatically inherit updates, while explicit user overrides remain intact. Newly added models must be checked in the management page to be enabled. If a "Deprecated" badge appears, use `/model` to choose a replacement.
 
-The model picker groups by provider; type a model name, ID, or provider name to filter. `✓` marks the active model, and a blue vertical bar marks the cursor row. Configured thinking effort is shown on the right; when inheriting the provider default, "Default" is shown only on the cursor row.
+The picker groups models by provider. Type a model name, ID, or provider name to filter, then browse with `↑` and `↓`. The header shows the current 🧠 Manager (main model) and ✋ Worker. Moving the cursor leaves both roles unchanged.
 
-In the model picker, press `Enter` to use the selected model, or `→` to open its thinking effort settings. On the effort page, press `→` or `Enter` to save the selected level, switch to that model, and close the entire model panel. In management menus, `→` or `Enter` confirms, and `←` or `Esc` goes back. When editing fields, `←` and `→` move the cursor. In the model preset list, press `Space` to toggle selection. Testing connectivity sends a brief model request and may incur API charges. When removing a provider, you can choose a replacement model; existing user profile references are migrated after validation. The current model, auto-generated profiles, and per-model thinking effort are saved in `state.toml`. Built-in provider and model lists are maintained in `core/crates/vela-config/presets/models.toml`; presets using unimplemented adapters or protocol features are disabled in the menu.
+- Press `Space` to open the role menu, including while filtering. The first option sets the Manager. The second assigns or removes the Worker.
+- Press `→` to adjust thinking effort where supported. The Manager chooses the effort for a model used only as a Worker.
+- In either submenu, press `Enter` or `→` to apply the change immediately and return to the same search results. Press `Esc` or `←` to cancel. Changing effort keeps the current Manager.
+- In the main list, `Enter`, `Esc`, and `←` simply close the picker. Press `Tab` to manage providers. If no models are configured, `→` also opens provider management.
+
+In management menus, `→` or `Enter` confirms, and `←` or `Esc` goes back. When editing fields, `←` and `→` move the cursor. In the model preset list, press `Space` to toggle selection. Testing connectivity sends a brief model request and may incur API charges. When removing a provider, you can choose a replacement model; existing user profile references are migrated after validation. The current model, auto-generated profiles, and per-model thinking effort are saved in `state.toml`. Built-in provider and model lists are maintained in `core/crates/vela-config/presets/models.toml`; presets using unimplemented adapters or protocol features are disabled in the menu.
 
 ---
 

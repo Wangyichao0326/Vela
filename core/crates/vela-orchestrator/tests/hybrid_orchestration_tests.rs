@@ -123,6 +123,7 @@ struct HybridMock {
     order_log: Mutex<Vec<String>>,
     committed: Mutex<HashMap<String, Vec<StepRecord>>>,
     user_messages: Mutex<Vec<(String, String)>>,
+    load_seen: Mutex<Vec<String>>,
     created_count: Mutex<u64>,
     next_seq: Mutex<u64>,
     hybrid_live: Mutex<HybridSnapshot>,
@@ -141,6 +142,7 @@ impl HybridMock {
             order_log: Mutex::new(Vec::new()),
             committed: Mutex::new(HashMap::new()),
             user_messages: Mutex::new(Vec::new()),
+            load_seen: Mutex::new(Vec::new()),
             created_count: Mutex::new(0),
             next_seq: Mutex::new(0),
             hybrid_live: Mutex::new(HybridSnapshot::default()),
@@ -156,7 +158,7 @@ impl HybridMock {
         }
     }
 
-    fn seed_foreign_child(&self, id: &str, owner: &str) {
+    fn seed_child_session(&self, id: &str, owner: &str) {
         let mut map = self.sessions.lock().unwrap_or_else(|e| unreachable!("{e}"));
         map.insert(
             id.to_owned(),
@@ -189,6 +191,10 @@ fn reg_session_mocks(
         .register_command::<SessionLoad>(mod_id, mb.clone(), DeliveryLane::Normal)
         .unwrap_or_else(|e| unreachable!("{e}"));
     table.on_command::<SessionLoad>(op, move |_ctx, req, r| {
+        e.load_seen
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .push(req.payload.session_id.as_str().to_owned());
         let meta = e
             .sessions
             .lock()
@@ -452,6 +458,19 @@ fn start_harness(
     env: &Arc<HybridMock>,
     hybrid: HybridSnapshot,
 ) -> TestResult<(BusHandle, BusRuntime, mpsc::Receiver<Evt>)> {
+    start_harness_with_config(
+        env,
+        OrchestratorModuleConfig {
+            hybrid,
+            ..OrchestratorModuleConfig::default()
+        },
+    )
+}
+
+fn start_harness_with_config(
+    env: &Arc<HybridMock>,
+    config: OrchestratorModuleConfig,
+) -> TestResult<(BusHandle, BusRuntime, mpsc::Receiver<Evt>)> {
     let bus = BusHandle::new();
     let mut runtime = BusRuntime::new(bus.clone());
     let mod_id = ModuleId::new("hybrid-mocks")?;
@@ -492,13 +511,7 @@ fn start_harness(
             );
         },
     )?;
-    let _orc = spawn_orchestrator_module(
-        &mut runtime,
-        OrchestratorModuleConfig {
-            hybrid,
-            ..OrchestratorModuleConfig::default()
-        },
-    )?;
+    let _orc = spawn_orchestrator_module(&mut runtime, config)?;
     Ok((bus, runtime, rx))
 }
 
@@ -806,7 +819,7 @@ fn resume_unknown_agent_id_fails_without_creating_worker_and_recovers() -> TestR
 fn resume_rejects_foreign_child_and_config_updated_activates_manager() -> TestResult {
     let env = HybridMock::new();
     env.seed_sessions(&["r1", "other"]);
-    env.seed_foreign_child("foreign-child", "other");
+    env.seed_child_session("foreign-child", "other");
     env.queue(
         "r1",
         vec![
@@ -949,6 +962,376 @@ fn cancel_cascades_into_running_write_worker() -> TestResult {
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}"))
         .take();
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+fn hybrid_snapshot() -> HybridSnapshot {
+    HybridSnapshot {
+        revision: 1,
+        manager: None,
+        worker: Some(worker_route("flash:beta")),
+    }
+}
+
+fn run_root_worker_calls(env: &Arc<HybridMock>, calls: Vec<ToolCall>) -> TestResult<BusRuntime> {
+    env.seed_sessions(&["root"]);
+    env.queue(
+        "root",
+        vec![
+            reply("", calls, FinishReason::ToolCalls),
+            reply("done", Vec::new(), FinishReason::Stop),
+        ],
+    );
+    let (bus, runtime, rx) = start_harness(env, hybrid_snapshot())?;
+    start_run(&bus, "root")?;
+    wait_finished(&rx, "root")?;
+    Ok(runtime)
+}
+
+fn assert_no_worker_resume_load(env: &HybridMock) {
+    let loaded = env
+        .load_seen
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .clone();
+    assert!(
+        loaded.iter().all(|id| id == "root"),
+        "placeholder resume must never trigger SessionLoad, got {loaded:?}"
+    );
+}
+
+#[test]
+fn parallel_read_only_resumes_two_children_without_new_sessions() -> TestResult {
+    let env = HybridMock::new();
+    env.seed_sessions(&["root"]);
+    env.seed_child_session("child-1", "root");
+    env.seed_child_session("child-2", "root");
+    env.queue(
+        "child-1",
+        vec![reply("child one findings", Vec::new(), FinishReason::Stop)],
+    );
+    env.queue(
+        "child-2",
+        vec![reply("child two findings", Vec::new(), FinishReason::Stop)],
+    );
+    let calls = vec![
+        call(
+            "r1",
+            WORKER_TOOL,
+            json!({"task": "follow up one", "resume": "child-1"}),
+        ),
+        call(
+            "r2",
+            WORKER_TOOL,
+            json!({"task": "follow up two", "mode": "read_only", "resume": "child-2"}),
+        ),
+    ];
+    let mut runtime = run_root_worker_calls(&env, calls)?;
+
+    assert_eq!(
+        env.load_seen
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .clone(),
+        vec![
+            "root".to_owned(),
+            "child-1".to_owned(),
+            "child-2".to_owned()
+        ],
+        "both resumed children must be loaded via SessionLoad"
+    );
+    assert!(tool_outcome_matches(&env, "root", "r1", |o| matches!(
+        o,
+        ToolOutcome::Success { content, .. }
+            if content == "[agent_id=child-1]\nchild one findings"
+    )));
+    assert!(tool_outcome_matches(&env, "root", "r2", |o| matches!(
+        o,
+        ToolOutcome::Success { content, .. }
+            if content == "[agent_id=child-2]\nchild two findings"
+    )));
+    let ctx_seen = env
+        .context_seen
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(ctx_seen.contains(&("child-1".to_owned(), SessionRole::Worker, false)));
+    assert!(ctx_seen.contains(&("child-2".to_owned(), SessionRole::Worker, false)));
+    drop(ctx_seen);
+    let msgs = env
+        .user_messages
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let child_msgs: Vec<(String, String)> = msgs
+        .iter()
+        .filter(|(s, _)| s == "child-1" || s == "child-2")
+        .cloned()
+        .collect();
+    assert_eq!(child_msgs.len(), 2, "{child_msgs:?}");
+    assert!(
+        child_msgs
+            .iter()
+            .all(|(_, text)| text.starts_with("[mode=read_only]")),
+        "{child_msgs:?}"
+    );
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+#[test]
+fn duplicate_parallel_read_only_resume_fails_fast_busy() -> TestResult {
+    let env = HybridMock::new();
+    env.seed_sessions(&["root"]);
+    env.seed_child_session("child-1", "root");
+    env.queue(
+        "child-1",
+        vec![reply("child findings", Vec::new(), FinishReason::Stop)],
+    );
+    let calls = vec![
+        call(
+            "d1",
+            WORKER_TOOL,
+            json!({"task": "first resume", "resume": "child-1"}),
+        ),
+        call(
+            "d2",
+            WORKER_TOOL,
+            json!({"task": "second resume", "resume": "child-1"}),
+        ),
+    ];
+    let mut runtime = run_root_worker_calls(&env, calls)?;
+
+    let success = ["d1", "d2"].iter().any(|id| {
+        tool_outcome_matches(&env, "root", id, |o| {
+            matches!(
+                o,
+                ToolOutcome::Success { content, .. }
+                    if content == "[agent_id=child-1]\nchild findings"
+            )
+        })
+    });
+    let busy = ["d1", "d2"].iter().any(|id| {
+        tool_outcome_matches(&env, "root", id, |o| {
+            matches!(
+                o,
+                ToolOutcome::Error {
+                    code: ModelErrorCode::SubAgentFailed,
+                    message,
+                    retryable: true,
+                    ..
+                } if message.contains("[agent_id=child-1]")
+                    && message.contains("is busy")
+                    && message.contains("no worker was started")
+            )
+        })
+    });
+    assert!(
+        success,
+        "one duplicate resume must run the existing child session"
+    );
+    assert!(busy, "the other duplicate resume must fail fast as busy");
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+#[test]
+fn parallel_read_only_resume_waits_for_per_step_limit() -> TestResult {
+    let env = HybridMock::new();
+    *env.hold_worker_model
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}")) = true;
+    env.seed_sessions(&["root"]);
+    env.seed_child_session("child-1", "root");
+    env.seed_child_session("child-2", "root");
+    env.queue(
+        "root",
+        vec![reply(
+            "",
+            vec![
+                call(
+                    "w1",
+                    WORKER_TOOL,
+                    json!({"task": "first", "resume": "child-1"}),
+                ),
+                call(
+                    "w2",
+                    WORKER_TOOL,
+                    json!({"task": "second", "resume": "child-2"}),
+                ),
+            ],
+            FinishReason::ToolCalls,
+        )],
+    );
+    env.queue(
+        "child-1",
+        vec![reply("one", Vec::new(), FinishReason::Stop)],
+    );
+    env.queue(
+        "child-2",
+        vec![reply("two", Vec::new(), FinishReason::Stop)],
+    );
+    let (bus, mut runtime, rx) = start_harness_with_config(
+        &env,
+        OrchestratorModuleConfig {
+            hybrid: hybrid_snapshot(),
+            max_concurrent_subagents_per_step: 1,
+            ..OrchestratorModuleConfig::default()
+        },
+    )?;
+    let run_id = start_run(&bus, "root")?;
+    let mut child_started = false;
+    while let Ok(evt) = rx.recv_timeout(Duration::from_secs(2)) {
+        if let Evt::Started(s) = evt
+            && s.parent_run_id.as_ref() == Some(&run_id)
+        {
+            child_started = true;
+            break;
+        }
+    }
+    assert!(child_started, "first resumed worker child did not start");
+    let loads = env
+        .load_seen
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .clone();
+    assert!(
+        loads.iter().filter(|id| *id == "child-1").count() == 1
+            && loads.iter().filter(|id| *id == "child-2").count() == 0,
+        "second resumed child must wait for per-step capacity: {loads:?}"
+    );
+    let _ = env
+        .held_worker
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .take();
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+#[test]
+fn placeholder_resume_values_create_parallel_fresh_read_only_workers() -> TestResult {
+    let env = HybridMock::new();
+    let calls = vec![
+        call(
+            "p1",
+            WORKER_TOOL,
+            json!({"task": "scan none", "resume": "none"}),
+        ),
+        call(
+            "p2",
+            WORKER_TOOL,
+            json!({"task": "scan initial", "resume": " Initial "}),
+        ),
+        call(
+            "p3",
+            WORKER_TOOL,
+            json!({"task": "scan null", "resume": "NULL"}),
+        ),
+        call(
+            "p4",
+            WORKER_TOOL,
+            json!({"task": "scan json null", "resume": null}),
+        ),
+    ];
+    let mut runtime = run_root_worker_calls(&env, calls)?;
+
+    assert_eq!(
+        *env.created_count
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}")),
+        4,
+        "every placeholder resume value must create a fresh worker session"
+    );
+    assert_no_worker_resume_load(&env);
+    for call_id in ["p1", "p2", "p3", "p4"] {
+        assert!(
+            tool_outcome_matches(&env, "root", call_id, |o| matches!(
+                o,
+                ToolOutcome::Success { content, .. }
+                    if content.starts_with("[agent_id=child-")
+                        && !content.starts_with("[agent_id=none")
+                        && !content.starts_with("[agent_id=initial")
+                        && !content.starts_with("[agent_id=null")
+            )),
+            "{call_id} must report a real fresh child agent_id"
+        );
+    }
+    let ctx_seen = env
+        .context_seen
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let workers: Vec<_> = ctx_seen
+        .iter()
+        .filter(|(session, role, _)| session.starts_with("child-") && *role == SessionRole::Worker)
+        .collect();
+    assert_eq!(workers.len(), 4);
+    assert!(
+        workers.iter().all(|(_, _, allow_write)| !allow_write),
+        "fresh placeholder read_only calls must stay read-only"
+    );
+    drop(ctx_seen);
+    let msgs = env
+        .user_messages
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let worker_msgs: Vec<&str> = msgs
+        .iter()
+        .filter(|(session, _)| session.starts_with("child-"))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert_eq!(worker_msgs.len(), 4, "{worker_msgs:?}");
+    assert!(
+        worker_msgs
+            .iter()
+            .all(|msg| msg.starts_with("[mode=read_only]")),
+        "{worker_msgs:?}"
+    );
+    let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
+    Ok(())
+}
+
+#[test]
+fn placeholder_resume_with_write_mode_starts_fresh_worker() -> TestResult {
+    let env = HybridMock::new();
+    let calls = vec![call(
+        "w1",
+        WORKER_TOOL,
+        json!({"task": "edit now", "mode": "write", "resume": "none"}),
+    )];
+    let mut runtime = run_root_worker_calls(&env, calls)?;
+
+    assert_eq!(
+        *env.created_count
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}")),
+        1,
+        "write mode with placeholder resume must create a fresh worker"
+    );
+    assert_no_worker_resume_load(&env);
+    assert!(tool_outcome_matches(&env, "root", "w1", |o| matches!(
+        o,
+        ToolOutcome::Success { content, .. }
+            if content.starts_with("[agent_id=child-")
+                && !content.starts_with("[agent_id=none")
+    )));
+    assert!(
+        env.context_seen
+            .lock()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .contains(&("child-1".to_owned(), SessionRole::Worker, true))
+    );
+    let msgs = env
+        .user_messages
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let child_msg = msgs
+        .iter()
+        .find(|(session, _)| session == "child-1")
+        .map(|(_, text)| text.as_str());
+    assert!(
+        child_msg.is_some_and(|msg| msg.starts_with("[mode=write]")),
+        "{msgs:?}"
+    );
     let _ = runtime.shutdown_graceful(Duration::from_secs(1), Duration::from_secs(1));
     Ok(())
 }
