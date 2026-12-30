@@ -40,13 +40,14 @@ impl Matches {
     pub(super) fn resolve(
         mut self,
         body: &str,
+        needle: &str,
         occurrence: Option<usize>,
     ) -> Result<Range<usize>, String> {
         if let Some(span) = self.selected {
             return Ok(span);
         }
         if self.count == 0 {
-            return Err("snippet_not_found".into());
+            return Err(diagnose_miss(body, needle));
         }
         if occurrence.is_some() {
             return Err(format!("occurrence_out_of_range count={}", self.count));
@@ -63,8 +64,53 @@ impl Matches {
                 .join(",");
             return Err(format!("ambiguous_snippet lines={lines} use occurrence"));
         }
-        self.hints.pop().ok_or_else(|| "snippet_not_found".into())
+        self.hints.pop().ok_or_else(|| diagnose_miss(body, needle))
     }
+}
+
+/// Explain a miss when the block is present but not as written, so the model can repair the
+/// call without scanning the whole file again.
+fn diagnose_miss(body: &str, needle: &str) -> String {
+    if let Some(line) = whitespace_only_line(body, needle) {
+        return format!("snippet_not_found (whitespace differs at line {line})");
+    }
+    if let Some(line) = first_line(body, needle) {
+        return format!("snippet_not_found (first line at {line}, rest differs)");
+    }
+    "snippet_not_found".to_owned()
+}
+
+/// 1-based start line of a block that matches once leading and trailing whitespace per line
+/// is ignored. Whitespace-only snippets stay literal elsewhere and are not diagnosed here.
+fn whitespace_only_line(body: &str, needle: &str) -> Option<usize> {
+    if needle.trim().is_empty() {
+        return None;
+    }
+    let mut expected: Vec<&str> = needle.split('\n').map(str::trim).collect();
+    // A final newline in the snippet ends the last line; it is not an extra empty line.
+    if expected.len() > 1 && expected.last() == Some(&"") {
+        expected.pop();
+    }
+    let starts = line_starts(body);
+    let lines: Vec<&str> = (0..starts.len())
+        .map(|index| without_line_ending(line_text(body, &starts, index)).trim())
+        .collect();
+    lines
+        .windows(expected.len())
+        .position(|window| window == expected.as_slice())
+        .map(|index| index + 1)
+}
+
+/// 1-based line where the snippet's first non-empty line appears verbatim.
+fn first_line(body: &str, needle: &str) -> Option<usize> {
+    let first = needle
+        .split('\n')
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let starts = line_starts(body);
+    (0..starts.len())
+        .find(|&index| without_line_ending(line_text(body, &starts, index)).trim() == first)
+        .map(|index| index + 1)
 }
 
 pub(super) fn tolerant_matches(body: &str, old_text: &str, occurrence: Option<usize>) -> Matches {
@@ -143,6 +189,25 @@ mod tests {
                 .map(|(start, text)| start..start + text.len()),
             occurrence,
         )
+    }
+
+    #[test]
+    fn snippet_misses_name_the_line_worth_looking_at() {
+        let body = "line one\n    indented line\ntail\n";
+        // Leading whitespace differs, so exact and tolerant matching both fail.
+        assert_eq!(
+            diagnose_miss(body, "      indented line"),
+            "snippet_not_found (whitespace differs at line 2)"
+        );
+        // The block's first line is present; later lines drifted beyond whitespace.
+        assert_eq!(
+            diagnose_miss(body, "line one\nwrong tail"),
+            "snippet_not_found (first line at 1, rest differs)"
+        );
+        // Nothing to point at stays a bare miss.
+        assert_eq!(diagnose_miss(body, "nowhere"), "snippet_not_found");
+        // Whitespace-only snippets stay literal and get no whitespace diagnosis.
+        assert_eq!(diagnose_miss(body, "   "), "snippet_not_found");
     }
 
     #[test]

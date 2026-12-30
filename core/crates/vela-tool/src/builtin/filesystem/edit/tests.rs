@@ -90,6 +90,49 @@ fn execute_plan(lease: &FilesystemLease) -> ToolOutcome {
     )
 }
 
+fn receipt_version(content: &str) -> Option<String> {
+    content
+        .split_once("[version=")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(tag, _)| tag.to_owned())
+}
+
+#[test]
+fn committed_receipt_reports_a_version_that_authorizes_the_next_edit() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let result = execute_plan(&lease(root, &fixture(root)?)?);
+    let ToolOutcome::Success { content, .. } = &result else {
+        return Err(format!("expected commit, got {result:?}").into());
+    };
+    let version = receipt_version(content).ok_or("receipt has no version")?;
+    let next = json!([{"id":"again","path":"a","version":version,
+        "edits":[{"old_text":"PRIVATE","new_text":"second"}]}]);
+    let result = execute_plan(&lease(root, &next)?);
+    assert!(matches!(result, ToolOutcome::Success { .. }), "{result:?}");
+    assert_eq!(fs::read_to_string(root.join("a"))?, "second and old");
+    Ok(())
+}
+
+#[test]
+fn creation_reports_a_version_usable_without_a_re_read() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let ops = json!([{"id":"new","path":"nested/new","content":"first\n"}]);
+    let result = execute_plan(&lease(root, &ops)?);
+    let ToolOutcome::Success { content, .. } = &result else {
+        return Err(format!("expected commit, got {result:?}").into());
+    };
+    let version = receipt_version(content).ok_or("receipt has no version")?;
+    // Nested creation resolves its parent while staging; the tag hashes that resolved path.
+    let next = json!([{"id":"again","path":"nested/new","version":version,
+        "edits":[{"old_text":"first","new_text":"second"}]}]);
+    let result = execute_plan(&lease(root, &next)?);
+    assert!(matches!(result, ToolOutcome::Success { .. }), "{result:?}");
+    assert_eq!(fs::read_to_string(root.join("nested/new"))?, "second\n");
+    Ok(())
+}
+
 #[test]
 fn closed_edit_grammar_rejects_invalid_anchors_and_executable_fields() -> TestResult {
     let dir = tempfile::tempdir()?;

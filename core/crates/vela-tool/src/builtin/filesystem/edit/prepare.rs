@@ -74,7 +74,8 @@ pub(super) fn prepare<'a>(
                 path: file.path.clone(),
                 file: Some(file),
                 body,
-                version: edit.version.as_deref(),
+                sent_version: edit.version.as_deref(),
+                new_version: String::new(),
                 indices: group.iter().map(|(i, _)| *i).collect(),
             })
         })
@@ -144,7 +145,8 @@ fn create<'a>(fs: &Access<'_>, first: usize, edit: &'a Replacement) -> Result<Pr
         temp: None,
         parent,
         file: None,
-        version: None,
+        sent_version: None,
+        new_version: String::new(),
         indices: vec![first],
         body: body.clone(),
         path,
@@ -219,7 +221,7 @@ fn apply(body: &mut String, part: &EditOp) -> std::result::Result<String, String
                     p.occurrence,
                 )
             };
-            let span = matches.resolve(body, p.occurrence)?;
+            let span = matches.resolve(body, &p.old_text, p.occurrence)?;
             let start = memchr::memchr_iter(b'\n', &body.as_bytes()[..span.start]).count() + 1;
             let end = start + body[span.clone()].lines().count().saturating_sub(1);
             let text = normalize_replacement(body, &p.new_text).into_owned();

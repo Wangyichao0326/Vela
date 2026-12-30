@@ -241,6 +241,8 @@ Tokio 中已启动运行的 `spawn_blocking` 闭包无法仅靠丢弃 `JoinHandl
 - 同一文件的多段内容可用一次 `read` 读取，例如 `"ranges":[[1,3],[9,9]]`。行号从 1 开始，包含两端，每批合计最多 64 个区间。各次调用独立授权和读取，不跨调用复用文件正文。
 - `read` 的 `max_bytes` 包含版本头、路径、行号和换行符。命中行或搜索结果上的 `[version=…]` 头就是 `edit` 需要的 `version`。遇到 `capture_limit` 时，按提示用 `start_line` 从首个未读完的行继续。若本次选中的第一行就放不下，按提示增大 `max_bytes` 并单独重试该项。单项最多捕获 512 KiB，超过此上限的行只能显示预览。`resume` 只能翻阅已捕获的内容。
 - `[version=…]` 标签在一次会话内按内容寻址：以相同字节重写（`touch`，或编辑器换新 inode 保存）不会使其失效，字节一旦变化就以 `stale_version` 失败。标签在同一会话的多个轮次间持续有效，在策略模式变更、会话删除或进程重启后失效。遇到 `stale_version` 且尚未提交任何改动时，重新读取后重试即可。
+- 成功提交的 `edit` 会在回执中给出每个写入文件的新 `[version=…]`，格式与 `read` 一致，因此同一文件的连续编辑可以直接沿用该标签，无需重新读取。由于标签按内容寻址，提交之后文件再被修改仍会以 `stale_version` 失败。
+- 锚点未命中仍是零写入的 Tier 1 错误，但会指出值得排查的行：仅行内空白不同时报 `snippet_not_found (whitespace differs at line N)`，首行存在但后续行不匹配时报 `snippet_not_found (first line at N, rest differs)`。两种提示都不会回显文件内容。
 
 `ToolExecute.expected_extension` 携带审批所依据的描述符。执行前再次检查当前注册项的注册 ID、可见性、Schema、风险和执行方式，发现差异时拒绝执行。
 

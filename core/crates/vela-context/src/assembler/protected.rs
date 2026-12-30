@@ -31,9 +31,9 @@ fn prefix(input: &AssemblyJobInput, caps: &ModelCapabilities) -> Arc<StaticPromp
     let key = PromptKey {
         // Bump when static tool guidance changes so persisted sessions receive the new prompt.
         version: if cfg!(any(windows, target_os = "macos")) {
-            3
+            4
         } else {
-            2
+            3
         },
         platform: std::env::consts::OS.into(),
         profile: profile.profile_id.clone(),

@@ -49,7 +49,10 @@ struct Prepared<'a> {
     change: FileChange,
     report: String,
     body: String,
-    version: Option<&'a str>,
+    // Version the caller sent for an existing file; `None` for a fresh creation.
+    sent_version: Option<&'a str>,
+    // Version describing the committed bytes, reported back so the next edit can chain.
+    new_version: String,
     indices: Vec<usize>,
 }
 
@@ -167,13 +170,14 @@ fn collect(
         if clipped {
             continue;
         }
+        let line = format!("{} [version={}]", f.report, f.new_version);
         let output_limit = limit.saturating_sub(5);
-        if content.len() + f.report.len() > output_limit {
+        if content.len() + line.len() > output_limit {
             content.push_str("\n…");
             clipped = true;
             continue;
         }
-        content.push_str(&f.report);
+        content.push_str(&line);
         let last = changes.last();
         append_preview(
             &mut content,

@@ -545,6 +545,79 @@ fn edit_reports_sizes_ordered_line_ranges_and_diff_preview() -> Result {
     Ok(())
 }
 
+fn receipt_version(content: &str) -> Result<String> {
+    Ok(content
+        .split_once("[version=")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .ok_or("receipt has no version")?
+        .0
+        .to_owned())
+}
+
+#[test]
+fn edit_receipt_version_chains_without_a_re_read() -> Result {
+    let w = Workspace::new(ToolLimits::default())?;
+    w.put("a", "first\nnext\n")?;
+    let version = w.version("a")?;
+    let ToolOutcome::Success { content, .. } = w.call(
+        "edit",
+        json!([{"id":"file","path":"a","version":version,
+        "edits":[{"old_text":"next","new_text":"changed"}]}]),
+    )?
+    else {
+        return Err("expected success".into());
+    };
+    let tag = receipt_version(&content)?;
+    // The reported tag is exactly what a fresh read would hand back.
+    assert_eq!(tag, w.version("a")?, "{content}");
+    // So a second edit of the same file needs no intermediate read.
+    let second = w.edit(json!([{"id":"file","path":"a","version":tag,
+        "edits":[{"old_text":"changed","new_text":"final"}]}]))?;
+    assert!(second.contains("+final"), "{second}");
+    assert_eq!(fs::read_to_string(w.root().join("a"))?, "first\nfinal\n");
+    Ok(())
+}
+
+#[test]
+fn creation_receipt_version_chains_without_a_re_read() -> Result {
+    let w = Workspace::new(ToolLimits::default())?;
+    let ToolOutcome::Success { content, .. } = w.call(
+        "edit",
+        json!([{"id":"new","path":"nested/new.txt","content":"first\n"}]),
+    )?
+    else {
+        return Err("expected creation".into());
+    };
+    let tag = receipt_version(&content)?;
+    assert_eq!(tag, w.version("nested/new.txt")?, "{content}");
+    let after = fs::read_to_string(w.root().join("nested/new.txt"))?;
+    assert_eq!(after, "first\n");
+    let second = w.edit(json!([{"id":"file","path":"nested/new.txt","version":tag,
+        "edits":[{"old_text":"first","new_text":"second"}]}]))?;
+    assert!(second.contains("+second"), "{second}");
+    Ok(())
+}
+
+#[test]
+fn snippet_misses_point_at_the_line_instead_of_only_failing() -> Result {
+    let w = Workspace::new(ToolLimits::default())?;
+    w.put("f", "line one\n    indented line\ntail\n")?;
+    let version = w.version("f")?;
+    w.rejected(
+        "edit",
+        json!([{"id":"a","path":"f","version":version,
+            "edits":[{"old_text":"      indented line","new_text":"x"}]}]),
+        "snippet_not_found (whitespace differs at line 2)",
+    )?;
+    w.rejected(
+        "edit",
+        json!([{"id":"a","path":"f","version":version,
+            "edits":[{"old_text":"line one\nwrong tail","new_text":"x"}]}]),
+        "snippet_not_found (first line at 1, rest differs)",
+    )?;
+    Ok(())
+}
+
 #[test]
 fn search_include_ignored_and_read_tail_lines() -> Result {
     let w = Workspace::new(ToolLimits::default())?;

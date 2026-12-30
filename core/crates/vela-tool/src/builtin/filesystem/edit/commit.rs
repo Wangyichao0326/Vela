@@ -1,5 +1,7 @@
 //! Stage sibling files, revalidate identities and record each rename in operation order.
 
+use std::path::PathBuf;
+
 use super::{CommitState, Prepared, Result, reason};
 use crate::builtin::filesystem::access::{Access, Stage};
 use crate::builtin::filesystem::limits::MAX_FILE_BYTES;
@@ -19,8 +21,21 @@ impl Prepared<'_> {
             Stage::new(&self.parent, self.body.as_bytes(), self.file.as_ref())
                 .map_err(|reason| (i, reason))?,
         );
+        self.new_version = fs.version_at(&self.version_path(), &self.body);
         self.body = String::new();
         Ok(())
+    }
+
+    /// Normalized target path a later `files read` resolves to, so the reported tag matches.
+    fn version_path(&self) -> PathBuf {
+        if let Some(file) = &self.file {
+            return file.path.clone();
+        }
+        // `stage` resolved `parent` to the immediate directory, so joining the file name gives
+        // the same normalized path a later read resolves.
+        self.path
+            .file_name()
+            .map_or_else(|| self.path.clone(), |name| self.parent.path.join(name))
     }
 
     fn verify(&self, fs: &Access<'_>) -> Result<()> {
@@ -32,7 +47,7 @@ impl Prepared<'_> {
                 .text(file, &mut remaining, MAX_FILE_BYTES)
                 .map_err(fail)?;
             let current_version = fs.version(file, &current);
-            if let Some(sent_version) = self.version
+            if let Some(sent_version) = self.sent_version
                 && current_version != sent_version
             {
                 return Err((i, "stale_version").into());

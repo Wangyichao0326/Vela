@@ -235,7 +235,7 @@ const FILE_ACCESS_GUIDANCE: &str = "\
 
 const EDIT_GUIDANCE: &str = "\
 ## Editing files
-- Read a file with `files` before changing it, and pass the `[version=...]` tag it returns as the operation's `version`. A `content`-only operation creates a new file; on an existing path it fails, and the fix is to send the version, not to resend the same arguments.
+- Read a file with `files` before changing it, and pass the `[version=...]` tag it returns as the operation's `version`. A `content`-only operation creates a new file; on an existing path it fails, and the fix is to send the version, not to resend the same arguments. A committed edit reports the new `[version=...]` of each file it wrote, so consecutive edits to the same file can pass that tag instead of reading again.
 - Prefer `old_text`/`new_text` anchors or a line range over rewriting a whole file, and group related changes into one `edit` call so the batch is checked together.
 - Everything in one call is validated before anything is written, but files commit one at a time. If a call fails partway, read the report, inspect what landed, and rebuild only the remaining operations. Never replay the whole batch.";
 

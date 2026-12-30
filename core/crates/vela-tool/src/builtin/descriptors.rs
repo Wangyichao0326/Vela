@@ -102,11 +102,11 @@ fn edit_schema() -> ToolSchema {
     ToolSchema {
         name: "edit".into(),
         description: concat!(
-            "Edit relative UTF-8 workspace files. Omit workspace for the default root; set op.workspace to a named root label added through the files workspace operation. Use content alone to create with missing parents; that form needs a new path and never overwrites. Existing files ALWAYS require version, the [version=...] tag returned by files read and search matches in this run. ",
+            "Edit relative UTF-8 workspace files. Omit workspace for the default root; set op.workspace to a named root label added through the files workspace operation. Use content alone to create with missing parents; that form needs a new path and never overwrites. Existing files ALWAYS require version, the [version=...] tag returned by files read, search matches, or a committed edit in this run. ",
             "Each op chooses exactly one of: content (full overwrite), edits (ordered list of patches or line ranges), old_text + new_text (exact substring replacement; partial-line matches leave surrounding text in place, so include full lines when replacing whole lines; optional occurrence or exact line/column anchor), or start_line/end_line + new_text (line range replacement). ",
             "Repeat paths only for non-overlapping anchors with the same version. Indices start at 1. Empty new_text removes the matched text. Empty content leaves a zero-byte file and does not delete it. Max 64 KiB JSON. ",
             "All ops are checked before writing. Files commit separately in first-use order. ",
-            "Returns a bounded diff preview for committed files. The id label is optional and generated when omitted. After interruption inspect affected files and rebuild remaining ops. Never replay the batch."
+            "Returns a bounded diff preview and the new [version=...] of each committed file, so the next edit can chain without a re-read. The id label is optional and generated when omitted. After interruption inspect affected files and rebuild remaining ops. Never replay the batch."
         ).into(),
         parameters_schema: JsonSchema::new(edit_parameters()),
     }

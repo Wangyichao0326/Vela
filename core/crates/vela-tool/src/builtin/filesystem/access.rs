@@ -316,9 +316,15 @@ impl<'a> Access<'a> {
     /// saving identical bytes through a new inode) must leave an otherwise valid edit valid;
     /// any byte change hashes differently and fails as `stale_version`.
     pub fn version(&self, node: &Node, text: &str) -> String {
+        self.version_at(&node.path, text)
+    }
+
+    /// Same tag for a file the run has not resolved through a handle yet (a fresh creation),
+    /// keyed by the normalized path a later `files read` will resolve to.
+    pub fn version_at(&self, path: &Path, text: &str) -> String {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        hash.update(Sha256::digest(node.path.as_os_str().as_encoded_bytes()));
+        hash.update(Sha256::digest(path.as_os_str().as_encoded_bytes()));
         hash.update(Sha256::digest(text.as_bytes()));
         hash.update(self.salt);
         let digest = format!("{:x}", hash.finalize());
