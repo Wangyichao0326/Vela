@@ -4352,7 +4352,7 @@ fn run_metrics_renders_cache_and_reasoning_stats_and_truncates_gracefully()
         "narrow metrics row must stay inside the viewport: {narrow_row_text:?}"
     );
 
-    // An explicitly reported zero cache read keeps the 0% segment visible.
+    // A zero cache read hides the 0% segment.
     push_metrics(
         &mut store,
         RunCompletionMetrics {
@@ -4372,8 +4372,8 @@ fn run_metrics_renders_cache_and_reasoning_stats_and_truncates_gracefully()
     let (miss_buf, _) = render_to_buffer(100, 12, &store, &mut visual, origin);
     let miss_text = buffer_all_text(&miss_buf);
     assert!(
-        miss_text.contains("✓ 2.0s · cache 0%")
-            && !miss_text.contains("cache write")
+        miss_text.contains("✓ 2.0s")
+            && !miss_text.contains("cache")
             && !miss_text.contains("think")
     );
 

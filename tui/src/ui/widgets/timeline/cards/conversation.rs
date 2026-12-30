@@ -215,7 +215,7 @@ fn collect_run_metric_extras(
         )));
     }
     let usage = &metrics.llm.usage;
-    if let Some(ratio) = usage.cache_hit_ratio() {
+    if let Some(ratio) = usage.cache_hit_ratio().filter(|&ratio| ratio > 0.0) {
         let rate = format!("{:.0}", ratio * 100.0);
         segments.push(i18n::format(
             language,
