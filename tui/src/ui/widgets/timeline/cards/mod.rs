@@ -317,6 +317,48 @@ mod tests {
     }
 
     #[test]
+    fn expanded_tool_detail_sanitizes_controls_and_keeps_lines()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let palette = ThemePalette::default();
+        let item = TimelineItem::ToolCallCard {
+            id: crate::contracts::TimelineItemId::next(),
+            run_id: vela_protocol::RunId::new("run-ctrl")?,
+            step_index: vela_protocol::StepIndex::FIRST,
+            tool_call_id: vela_protocol::ToolCallId::new("call-ctrl")?,
+            tool_name: "custom_tool".to_owned(),
+            risk_level: vela_protocol::ToolRiskLevel::ReadOnly,
+            args_summary: "inspect".to_owned(),
+            command: None,
+            detail_output: Some("ok\x1b[2J\r\nnext".to_owned()),
+            status: ToolCardStatus::Finished {
+                success: true,
+                duration: None,
+                report: None,
+                output_summary: String::new(),
+                error_code: None,
+                advisory: None,
+            },
+            collapsed: false,
+        };
+        let ctx = CardRenderCtx {
+            now: std::time::Instant::now(),
+            width: 80,
+            shell_limit: 6,
+            language: UiLanguage::English,
+            palette: &palette,
+            has_gutter: true,
+        };
+        let lines = render_tool_card_item(&item, ctx);
+        assert_eq!(lines.len(), 3);
+        let first_detail = lines[1].to_string();
+        assert!(!first_detail.contains('\x1b'));
+        assert!(!first_detail.contains('\r'));
+        assert!(first_detail.contains("ok␛[2J"));
+        assert!(lines[2].to_string().contains("next"));
+        Ok(())
+    }
+
+    #[test]
     fn renders_user_file_references_with_composer_badge_style() {
         let palette = ThemePalette::default();
         let lines = render_user_message(

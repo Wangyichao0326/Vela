@@ -36,6 +36,9 @@ pub(crate) fn route_key(
     {
         return None;
     }
+    if key.is_repeat && compiled.global.lookup(key) == Some(GlobalAction::RedrawScreen) {
+        return None;
+    }
     if ctx.has_selection && !ctx.active_overlay.is_active() && !ctx.is_approval_pending() {
         use crate::contracts::selection::SelectionEvent;
         match (key.code, key.modifiers) {
@@ -93,6 +96,7 @@ fn route_global_hard(
             };
             Some(InputEvent::Global(ev))
         }
+        GlobalAction::RedrawScreen => Some(InputEvent::Global(GlobalEvent::RedrawScreen)),
         GlobalAction::CyclePolicyMode
             if ctx.is_approval_pending()
                 && compiled.approval.lookup(key).is_none()

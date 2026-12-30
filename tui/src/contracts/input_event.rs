@@ -62,6 +62,8 @@ pub enum GlobalEvent {
     OpenCommandPalette,
     /// Cycle local `PolicyMode` (`Shift+Tab` / `Alt+m`).
     CyclePolicyMode,
+    /// Force a full terminal clear and redraw (`Ctrl+L`).
+    RedrawScreen,
 }
 
 /// Centered modal overlay actions.

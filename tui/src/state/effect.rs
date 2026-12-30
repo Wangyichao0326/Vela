@@ -235,6 +235,8 @@ pub enum StateEffect {
     ApplyInputConfig(Box<InputConfig>),
     /// Update `render_loop` target frame rate (`[ui].fps`) after `/reload`.
     UpdateRenderFps(u16),
+    /// Force a full terminal clear and redraw on the next frame.
+    RedrawScreen,
     /// Schedule a one-shot timer wakeup in the `app` main loop.
     ScheduleTimer {
         /// Timer purpose.
@@ -265,6 +267,8 @@ pub enum AppCommand {
     ApplyInputConfig(Box<InputConfig>),
     /// Update `render_loop` target frame rate (`[ui].fps`) after startup or `/reload`.
     UpdateRenderFps(u16),
+    /// Force a full terminal clear and redraw on the next frame.
+    RedrawScreen,
     /// Run an inline shell command with the foreground terminal for authentication.
     RunInlineWithTerminal(InlineShellSpec),
     /// Forward raw bytes to a foreground/askpass inline PTY child's stdin.

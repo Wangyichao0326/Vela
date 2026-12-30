@@ -343,7 +343,10 @@ impl InputTranslator {
                 if !matches!(
                     event,
                     InputEvent::Timeline(_)
-                        | InputEvent::Global(crate::contracts::GlobalEvent::ToggleSidebar)
+                        | InputEvent::Global(
+                            crate::contracts::GlobalEvent::ToggleSidebar
+                                | crate::contracts::GlobalEvent::RedrawScreen
+                        )
                 ) {
                     self.mouse.reset();
                 }

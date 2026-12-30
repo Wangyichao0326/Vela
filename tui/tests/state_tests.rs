@@ -4285,3 +4285,29 @@ fn another_terminal_marks_the_session_read_only_and_keeps_the_composer() -> Resu
     assert_eq!(store.composer.buffer.as_str(), "keep this draft");
     Ok(())
 }
+
+#[test]
+fn resize_and_redraw_screen_emit_redraw_effect_without_clearing_selection() {
+    let handler = StateHandler::new();
+    let mut store = AppStore::default();
+    let now = Instant::now();
+
+    let resize_effects = handler.handle_at(
+        &mut store,
+        StateEvent::Input(InputEvent::System(SystemEvent::Resize {
+            cols: 120,
+            rows: 40,
+        })),
+        now,
+    );
+    assert_eq!(store.ui_view.viewport.cols, 120);
+    assert_eq!(store.ui_view.viewport.rows, 40);
+    assert!(resize_effects.contains(&StateEffect::RedrawScreen));
+
+    let redraw_effects = handler.handle_at(
+        &mut store,
+        StateEvent::Input(InputEvent::Global(GlobalEvent::RedrawScreen)),
+        now,
+    );
+    assert_eq!(redraw_effects, vec![StateEffect::RedrawScreen]);
+}

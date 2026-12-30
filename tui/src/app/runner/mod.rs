@@ -248,6 +248,7 @@ impl AppRunner {
                     }
                 }
                 AppCommand::UpdateRenderFps(fps) => self.ui.set_fps(fps),
+                AppCommand::RedrawScreen => self.ui.request_full_redraw(),
                 AppCommand::ScheduleTimer { kind, at } => self.deadlines.schedule(kind, at),
                 AppCommand::RunInlineWithTerminal(spec) => {
                     let event = self.run_inline_with_terminal(term, spec).await?;

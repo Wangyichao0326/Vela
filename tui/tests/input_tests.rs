@@ -893,3 +893,32 @@ fn ctrl_a_routes_to_select_all_only_in_model_manager() {
     ctx.active_overlay = OverlayKind::ModelPicker;
     assert_eq!(translator.translate(ctrl_a(), &ctx), None);
 }
+
+#[test]
+fn ctrl_l_requests_redraw_across_contexts_and_ignores_repeats() {
+    let hit_map = HitMap::new();
+    let (mut translator, _) = InputTranslator::new(InputConfig::default());
+    let ctrl_l = || RawInput::key_press(KeyCode::Char('l'), KeyModifiers::CTRL);
+    let ctrl_l_repeat = || RawInput::key_repeat(KeyCode::Char('l'), KeyModifiers::CTRL);
+
+    let mut ctx = base_ctx(&hit_map);
+    assert_eq!(
+        translator.translate(ctrl_l(), &ctx),
+        Some(InputEvent::Global(GlobalEvent::RedrawScreen))
+    );
+    assert_eq!(translator.translate(ctrl_l_repeat(), &ctx), None);
+
+    ctx.active_overlay = OverlayKind::ModelManager;
+    assert_eq!(
+        translator.translate(ctrl_l(), &ctx),
+        Some(InputEvent::Global(GlobalEvent::RedrawScreen))
+    );
+    assert_eq!(translator.translate(ctrl_l_repeat(), &ctx), None);
+
+    ctx.active_overlay = OverlayKind::None;
+    ctx.approval = ApprovalContext::EditingNote { has_scopes: true };
+    assert_eq!(
+        translator.translate(ctrl_l(), &ctx),
+        Some(InputEvent::Global(GlobalEvent::RedrawScreen))
+    );
+}

@@ -32,7 +32,7 @@ pub(super) fn handle_input(
         &event,
         InputEvent::System(_)
             | InputEvent::Selection(_)
-            | InputEvent::Global(GlobalEvent::ToggleSidebar)
+            | InputEvent::Global(GlobalEvent::ToggleSidebar | GlobalEvent::RedrawScreen)
     ) {
         store.ui_view.selection = None;
     }
@@ -44,7 +44,7 @@ pub(super) fn handle_input(
         InputEvent::Selection(ev) => {
             handle_selection(store, ev, effects);
         }
-        InputEvent::System(ev) => handle_system(store, ev),
+        InputEvent::System(ev) => handle_system(store, ev, effects),
         InputEvent::Global(ev) => handle_global(store, commands, ev, now, effects),
         InputEvent::Overlay(ev) => overlay::handle_overlay(store, commands, ev, now, effects),
         InputEvent::Approval(ev) => navigation::handle_approval(store, ev, now, effects),
@@ -91,11 +91,12 @@ pub(super) fn handle_selection(
     true
 }
 
-fn handle_system(store: &mut AppStore, event: SystemEvent) {
+fn handle_system(store: &mut AppStore, event: SystemEvent, effects: &mut Vec<StateEffect>) {
     match event {
         SystemEvent::Resize { cols, rows } => {
             store.ui_view.viewport.cols = cols;
             store.ui_view.viewport.rows = rows;
+            effects.push(StateEffect::RedrawScreen);
         }
         SystemEvent::FocusGained => {
             store.ui_view.terminal_focused = true;
@@ -153,6 +154,7 @@ pub(super) fn handle_global(
             });
         }
         GlobalEvent::CyclePolicyMode => cycle_policy(store, effects),
+        GlobalEvent::RedrawScreen => effects.push(StateEffect::RedrawScreen),
     }
 }
 

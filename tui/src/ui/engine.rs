@@ -113,6 +113,11 @@ impl UiEngine {
         self.ticker = build_interval(self.render_loop.frame_interval());
     }
 
+    /// Schedules an immediate full clear and redraw on the next frame.
+    pub fn request_full_redraw(&mut self) {
+        self.render_loop.request_force_redraw();
+    }
+
     /// Returns `true` when rendering is currently suspended.
     #[must_use]
     pub const fn is_suspended(&self) -> bool {

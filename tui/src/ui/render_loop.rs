@@ -92,6 +92,11 @@ impl RenderLoop {
         self.force_redraw = true;
     }
 
+    /// Forces a full terminal clear and redraw on the next draw pass.
+    pub fn request_force_redraw(&mut self) {
+        self.force_redraw = true;
+    }
+
     /// Returns whether `RenderLoop` is currently paused.
     #[must_use]
     pub const fn is_paused(&self) -> bool {

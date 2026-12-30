@@ -269,6 +269,7 @@ impl StateEngine {
         match effect {
             StateEffect::ApplyInputConfig(cfg) => Ok(Some(AppCommand::ApplyInputConfig(cfg))),
             StateEffect::UpdateRenderFps(fps) => Ok(Some(AppCommand::UpdateRenderFps(fps))),
+            StateEffect::RedrawScreen => Ok(Some(AppCommand::RedrawScreen)),
             StateEffect::SpawnInlineShell {
                 session_id,
                 exec_id,
@@ -467,6 +468,7 @@ impl StateEngine {
             | StateEffect::SendShellStdin { .. }
             | StateEffect::ApplyInputConfig(_)
             | StateEffect::UpdateRenderFps(_)
+            | StateEffect::RedrawScreen
             | StateEffect::ScheduleTimer { .. }
             | StateEffect::ReadClipboard
             | StateEffect::OpenPath(_)

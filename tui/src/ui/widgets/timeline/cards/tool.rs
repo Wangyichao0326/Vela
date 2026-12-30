@@ -105,12 +105,18 @@ pub(super) fn render_tool_card_item(
     }
     if !collapsed && let Some(detail) = detail_output {
         let prefix = Span::styled("    │ ", Style::new().fg(palette.fg_subtle));
-        lines.extend(mapped_spans(
-            &[Span::styled(detail.to_owned(), palette.text_secondary())],
-            width,
-            Some(prefix.clone()),
-            Some(&prefix),
-        ));
+        for line in detail.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            lines.extend(mapped_spans(
+                &[Span::styled(
+                    visible_controls(line).into_owned(),
+                    palette.text_secondary(),
+                )],
+                width,
+                Some(prefix.clone()),
+                Some(&prefix),
+            ));
+        }
     }
     lines
 }

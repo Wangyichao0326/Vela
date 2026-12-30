@@ -45,6 +45,7 @@ pub(crate) enum GlobalAction {
     ToggleSidebar,
     OpenCommandPalette,
     CyclePolicyMode,
+    RedrawScreen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +136,7 @@ pub(crate) const DEFAULT_GLOBAL_CANCEL_OR_DISMISS: &[&str] = &["esc"];
 pub(crate) const DEFAULT_GLOBAL_TOGGLE_SIDEBAR: &[&str] = &["ctrl+b"];
 pub(crate) const DEFAULT_GLOBAL_OPEN_COMMAND_PALETTE: &[&str] = &["ctrl+k"];
 pub(crate) const DEFAULT_GLOBAL_CYCLE_POLICY_MODE: &[&str] = &["shift+tab", "alt+m"];
+pub(crate) const DEFAULT_GLOBAL_REDRAW_SCREEN: &[&str] = &["ctrl+l"];
 
 #[cfg(windows)]
 pub(crate) const DEFAULT_COMPOSER_PASTE: &[&str] = &["ctrl+v", "alt+v"];

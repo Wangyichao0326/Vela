@@ -123,6 +123,8 @@ pub struct GlobalKeymapConfig {
     pub open_command_palette: Option<Vec<String>>,
     /// Cycle local policy mode.
     pub cycle_policy_mode: Option<Vec<String>>,
+    /// Force a full terminal clear and redraw.
+    pub redraw_screen: Option<Vec<String>>,
 }
 
 /// `[input.keymap.composer]` overrides (`None` inherits built-in defaults).
