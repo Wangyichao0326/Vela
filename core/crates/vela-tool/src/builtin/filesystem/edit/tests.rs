@@ -116,7 +116,7 @@ fn closed_edit_grammar_rejects_invalid_anchors_and_executable_fields() -> TestRe
 }
 
 #[test]
-fn whole_batch_preflight_rejects_misses_overlaps_and_wrong_run_before_staging() -> TestResult {
+fn whole_batch_preflight_rejects_misses_overlaps_and_foreign_epoch_before_staging() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let ops = fixture(root)?;
@@ -131,7 +131,8 @@ fn whole_batch_preflight_rejects_misses_overlaps_and_wrong_run_before_staging() 
         assert!(matches!(result, ToolOutcome::Error{message,..}
             if message.contains(reason) && message.contains("ops[2]") && message.contains("all uncommitted") && !message.contains("PRIVATE")));
     }
-    let different_run = run(
+    // A tag minted under another session or policy epoch must not authorize this edit.
+    let foreign_epoch = run(
         &lease(root, &ops)?,
         [0; 16],
         CancellationToken::new(),
@@ -139,7 +140,7 @@ fn whole_batch_preflight_rejects_misses_overlaps_and_wrong_run_before_staging() 
         1024,
     );
     assert!(
-        matches!(different_run, ToolOutcome::Error{message,..} if message.contains("stale_version"))
+        matches!(foreign_epoch, ToolOutcome::Error{message,..} if message.contains("stale_version"))
     );
     assert_eq!(original, FileStamp::at(root)?);
     assert_eq!(fs::read_to_string(root.join("a"))?, "old and old");

@@ -1,11 +1,13 @@
 //! Single-use continuation handles. Only `RunState` owns the index, never session history.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vela_protocol::contracts::filesystem::{FilesystemPlan, FilesystemSnapshot, RESUME_FOOTER};
-use vela_protocol::{CancellationToken, ModelFacingError, ToolArguments, ToolCall, ToolOutcome};
+use vela_protocol::{
+    CancellationToken, ModelFacingError, SessionId, ToolArguments, ToolCall, ToolOutcome,
+};
 
 const STEP_BYTES: usize = 64 * 1024;
 const MAX_SLOT_BYTES: usize = 32 * 1024;
@@ -161,14 +163,36 @@ pub(crate) struct Pages {
     retired: VecDeque<(String, RetireReason, String)>,
 }
 
-impl Default for Pages {
-    fn default() -> Self {
-        Self {
-            entries: VecDeque::new(),
-            salt: *uuid::Uuid::new_v4().as_bytes(),
-            retired: VecDeque::new(),
-        }
+/// File version salts shared by every run of one root session.
+///
+/// A tag minted in an earlier turn stays valid while the file bytes are unchanged;
+/// rotating the salt retires every tag of that session at once.
+#[derive(Default)]
+pub(crate) struct VersionSalts {
+    salts: HashMap<SessionId, [u8; 16]>,
+}
+
+impl VersionSalts {
+    /// Returns the salt of `root`, minting one on the session's first run.
+    pub fn for_session(&mut self, root: &SessionId) -> [u8; 16] {
+        *self.salts.entry(root.clone()).or_insert_with(new_salt)
     }
+
+    /// Replaces the salt of `root`, invalidating every tag minted for it so far.
+    pub fn rotate(&mut self, root: &SessionId) -> [u8; 16] {
+        let salt = new_salt();
+        self.salts.insert(root.clone(), salt);
+        salt
+    }
+
+    /// Drops the salt once its session is gone.
+    pub fn forget(&mut self, root: &SessionId) {
+        self.salts.remove(root);
+    }
+}
+
+fn new_salt() -> [u8; 16] {
+    *uuid::Uuid::new_v4().as_bytes()
 }
 
 impl fmt::Debug for Pages {
@@ -223,15 +247,24 @@ fn parse_resume_args(
 }
 
 impl Pages {
+    pub fn new(salt: [u8; 16]) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            salt,
+            retired: VecDeque::new(),
+        }
+    }
+
     pub fn version_salt(&self) -> [u8; 16] {
         self.salt
     }
 
-    pub fn reset_on_policy_change(&mut self) {
+    /// Retires every stored page and adopts a rotated session salt.
+    pub fn rotate_salt(&mut self, salt: [u8; 16]) {
         while let Some((id, stored)) = self.entries.pop_front() {
             self.record_retired(id, RetireReason::Revoked, stored.source.summary);
         }
-        self.salt = *uuid::Uuid::new_v4().as_bytes();
+        self.salt = salt;
     }
 
     fn record_retired(&mut self, id: String, reason: RetireReason, summary: String) {
@@ -474,14 +507,14 @@ mod tests {
 
     #[test]
     fn isolation_single_use_expiry_revocation_and_cleanup() -> TestResult {
-        let mut pages = Pages::default();
+        let mut pages = Pages::new([7; 16]);
         let call = attach(&mut pages, 100)?;
         let mut mixed = call.clone();
         if let ToolArguments::Valid(args) = &mut mixed.arguments {
             args["ops"] = json!([]);
         }
         assert!(pages.take(&mixed).is_err());
-        let mut other = Pages::default();
+        let mut other = Pages::new([7; 16]);
         assert_unavailable(other.take(&call).err().as_ref(), "not found in current run");
         let stored = pages.take(&call)?.ok_or("missing page")?;
         assert_unavailable(pages.take(&call).err().as_ref(), "already consumed");
@@ -516,7 +549,7 @@ mod tests {
 
     #[test]
     fn oldest_pages_evicted_by_count_and_bytes() -> TestResult {
-        let mut pages = Pages::default();
+        let mut pages = Pages::new([7; 16]);
         let first = attach(&mut pages, 1)?;
         for _ in 0..MAX_PAGES {
             attach(&mut pages, 1)?;
@@ -547,7 +580,7 @@ mod tests {
 
     #[test]
     fn shell_paging_splits_on_line_boundary_and_reports_remaining_bytes() -> TestResult {
-        let mut pages = Pages::default();
+        let mut pages = Pages::new([7; 16]);
         let plan = source()?.plan;
         let line = format!("{}\n", "x".repeat(80));
         let mut outcome = ToolOutcome::Success {
@@ -563,6 +596,35 @@ mod tests {
         assert!(
             prefix.lines().all(|l| l.len() == 80),
             "cut mid-line: {prefix:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn version_salts_are_shared_per_session_and_rotate_on_demand() -> TestResult {
+        let mut salts = VersionSalts::default();
+        let root = SessionId::new("session")?;
+        let other = SessionId::new("other")?;
+        let first = salts.for_session(&root);
+        assert_eq!(salts.for_session(&root), first);
+        assert_ne!(salts.for_session(&other), first);
+        let rotated = salts.rotate(&root);
+        assert_ne!(rotated, first);
+        assert_eq!(salts.for_session(&root), rotated);
+        salts.forget(&root);
+        assert_ne!(salts.for_session(&root), rotated);
+        Ok(())
+    }
+
+    #[test]
+    fn rotating_the_salt_retires_stored_pages() -> TestResult {
+        let mut pages = Pages::new([7; 16]);
+        let call = attach(&mut pages, 100)?;
+        pages.rotate_salt([9; 16]);
+        assert_eq!(pages.version_salt(), [9; 16]);
+        assert_unavailable(
+            pages.take(&call).err().as_ref(),
+            "revoked after policy or mode change",
         );
         Ok(())
     }

@@ -275,6 +275,7 @@ fn promote_and_launch_run(
     let run_id = allocate_run_id();
     let working_state =
         init_working_state(&cmd.input, ctx.state.config.working_state_goal_max_chars);
+    let version_salt = ctx.state.version_salts.for_session(&root_session_id);
 
     ctx.state.locks.promote_to_active(
         &session_id,
@@ -311,7 +312,7 @@ fn promote_and_launch_run(
         phase: StepPhase::AppendingUserInput(cmd.input.clone()),
         terminal_intent: None,
         last_assistant_text: None,
-        pages: crate::run::pages::Pages::default(),
+        pages: crate::run::pages::Pages::new(version_salt),
         headroom: 0,
         native_tools: Vec::new(),
         extensions: vela_protocol::contracts::context::ExtensionRoutes::default(),

@@ -1,5 +1,7 @@
 //! Priority-lane control handlers (`RunCancel`, `ShutdownSignal`, and internal timer ticks).
 
+use std::collections::BTreeSet;
+
 use tracing::{debug, warn};
 use vela_bus::{
     BusHandle, DeliveryLane, DispatchTable, MailboxSender, ModuleContext, ModuleId, ReplyHandle,
@@ -9,7 +11,9 @@ use vela_protocol::contracts::control::ShutdownSignal;
 use vela_protocol::contracts::orchestrator::{RunCancel, RunCancelAck, SetPolicyMode};
 use vela_protocol::contracts::policy::PolicyUpdateModes;
 use vela_protocol::contracts::skill::SkillUpdateModes;
-use vela_protocol::{BusError, CancelReason, Envelope, PolicyMode, SystemError, TraceContext};
+use vela_protocol::{
+    BusError, CancelReason, Envelope, PolicyMode, SessionId, SystemError, TraceContext,
+};
 
 use crate::handlers::{run_start, settlement};
 use crate::run::RunState;
@@ -136,7 +140,7 @@ fn apply_global_policy_mode(
 
 fn set_session_policy_mode(
     ctx: &mut ModuleContext<OrchestratorServiceState>,
-    session_id: &vela_protocol::SessionId,
+    session_id: &SessionId,
     mode: PolicyMode,
 ) -> Result<(), SystemError> {
     if let Some(pending) = ctx
@@ -218,12 +222,35 @@ fn update_runs(
             ),
         )?;
     }
+    let roots: BTreeSet<SessionId> = updates
+        .iter()
+        .filter_map(|(id, _)| {
+            ctx.state
+                .runs
+                .get(id)
+                .map(|run| run.root_session_id.clone())
+        })
+        .collect();
     for (run_id, effective) in updates {
         if let Some(run) = ctx.state.runs.get_mut(&run_id) {
             run.policy_mode = effective;
-            run.pages.reset_on_policy_change();
         }
         super::filesystem::invalidate(ctx, &run_id);
+    }
+    // Rotate once per root session so parallel runs of one session share the new salt.
+    let rotated: Vec<_> = roots
+        .into_iter()
+        .map(|root| (ctx.state.version_salts.rotate(&root), root))
+        .collect();
+    let run_ids = ctx.state.runs.run_ids();
+    for (salt, root) in rotated {
+        for id in &run_ids {
+            if let Some(run) = ctx.state.runs.get_mut(id)
+                && run.root_session_id == root
+            {
+                run.pages.rotate_salt(salt);
+            }
+        }
     }
     Ok(())
 }

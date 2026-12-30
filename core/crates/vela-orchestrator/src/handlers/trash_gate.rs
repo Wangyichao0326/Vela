@@ -151,7 +151,11 @@ fn handle_session_delete_reply(
         Ok(Err(op_err)) => Err(SessionTrashError::SessionOp(op_err)),
         Err(bus_err) => Err(SessionTrashError::System(SystemError::BusError(bus_err))),
     };
+    let deleted = result.is_ok();
     reply.reply(result);
+    if deleted {
+        ctx.state.version_salts.forget(&session_id);
+    }
 
     if ctx.state.should_stop_now() {
         ctx.state.timer.stop();
@@ -357,7 +361,15 @@ fn handle_folder_delete_reply(
     let Some(PendingTrash::Folder(mut task)) = ctx.state.pending_trash.remove(&trash_id) else {
         return;
     };
+    let deleted: Vec<SessionId> = if matches!(&payload, Ok(Ok(_))) {
+        task.locked_sessions.clone()
+    } else {
+        Vec::new()
+    };
     release_folder_task_locks(ctx, &mut task);
+    for session_id in &deleted {
+        ctx.state.version_salts.forget(session_id);
+    }
 
     let res = match payload {
         Ok(Ok(batch_id)) => Ok(batch_id),

@@ -439,7 +439,7 @@ fn build_and_register_child_run(
     let child_run = RunState {
         run_id: child_run_id,
         session_id: child_sid,
-        root_session_id: root_sid,
+        root_session_id: root_sid.clone(),
         parent_run_id: Some(parent_run_id.clone()),
         parent_link: Some((parent_run_id.clone(), slot_idx)),
         profile: restricted,
@@ -459,7 +459,7 @@ fn build_and_register_child_run(
         phase: StepPhase::AppendingUserInput(input.clone()),
         terminal_intent: None,
         last_assistant_text: None,
-        pages: crate::run::pages::Pages::default(),
+        pages: crate::run::pages::Pages::new(ctx.state.version_salts.for_session(&root_sid)),
         headroom: 0,
         native_tools: Vec::new(),
         extensions: vela_protocol::contracts::context::ExtensionRoutes::default(),

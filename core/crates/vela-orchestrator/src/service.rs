@@ -19,6 +19,7 @@ use crate::handlers::register_handlers;
 use crate::locks::SessionLocks;
 use crate::metrics::OrchestratorMetrics;
 use crate::run::ActiveRuns;
+use crate::run::pages::VersionSalts;
 use crate::worker::InitTimeoutWorker;
 
 /// Canonical `Bus` module identifier for the `Orchestrator` service.
@@ -104,6 +105,7 @@ pub(crate) struct OrchestratorServiceState {
     pub(crate) config: OrchestratorModuleConfig,
     pub(crate) locks: SessionLocks,
     pub(crate) runs: ActiveRuns,
+    pub(crate) version_salts: VersionSalts,
     // Root RunStart is acknowledged only after the atomic database claim succeeds.
     pub(crate) awaiting_claim: HashMap<RunId, ReplyHandle<Result<RunStartReply, SystemError>>>,
     pub(crate) pending_inits: HashMap<u64, PendingInit>,
@@ -161,6 +163,7 @@ impl OrchestratorServiceState {
             locks: SessionLocks::new(),
             filesystems: HashMap::new(),
             runs: ActiveRuns::new(),
+            version_salts: VersionSalts::default(),
             pending_inits: HashMap::new(),
             awaiting_claim: HashMap::new(),
             pending_policy_edits: HashMap::new(),

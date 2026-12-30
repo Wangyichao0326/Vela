@@ -16,7 +16,7 @@ struct Driver {
     finished: mpsc::Receiver<ToolFinished>,
     records: mpsc::Receiver<StepRecord>,
     approvals: mpsc::Receiver<ApprovalRequired>,
-    trace: TraceContext,
+    trace: std::cell::RefCell<TraceContext>,
 }
 
 fn driver(rt: &mut BusRuntime, root: &Path) -> TestResult<Driver> {
@@ -116,7 +116,7 @@ fn driver_with_headroom(
         requests,
         records,
         approvals,
-        trace: start_run(rt)?,
+        trace: std::cell::RefCell::new(start_run(rt)?),
     })
 }
 
@@ -175,7 +175,7 @@ impl Driver {
         }
         bus.send_command_wait(
             Envelope::new(
-                self.trace.clone(),
+                self.trace.borrow().clone(),
                 ApprovalSubmit {
                     approval_id: event.approval_id,
                     decision: if allow {
@@ -188,6 +188,35 @@ impl Driver {
             WAIT,
         )??;
         Ok(())
+    }
+
+    /// Waits for the current run to settle, then starts the next run of the same session.
+    fn next_run(&self, rt: &BusRuntime) -> TestResult<TraceContext> {
+        use vela_protocol::contracts::orchestrator::RunListActive;
+        let session_id = self
+            .trace
+            .borrow()
+            .session_id
+            .clone()
+            .ok_or("missing trace session")?;
+        for _ in 0..300 {
+            let active = rt.bus().send_command_wait(
+                Envelope::new(
+                    TraceContext::new(),
+                    RunListActive {
+                        session_id: session_id.clone(),
+                    },
+                ),
+                WAIT,
+            )??;
+            if active.is_empty() {
+                let trace = start_run(rt)?;
+                *self.trace.borrow_mut() = trace.clone();
+                return Ok(trace);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("previous run did not settle".into())
     }
 }
 
@@ -209,9 +238,9 @@ fn full_auto_driver(rt: &mut BusRuntime, path: &Path) -> TestResult<Driver> {
     let d = driver_with_rules(rt, path, vec!["path:private".into()])?;
     rt.bus().send_command_wait(
         Envelope::new(
-            d.trace.clone(),
+            d.trace.borrow().clone(),
             SetPolicyMode {
-                session_id: d.trace.session_id.clone(),
+                session_id: d.trace.borrow().session_id.clone(),
                 policy_mode: PolicyMode::FullAuto,
             },
         ),
@@ -517,6 +546,82 @@ fn edit_requires_fresh_filesystem_and_a_single_explicit_write_approval() -> Test
 }
 
 #[test]
+fn versions_survive_a_new_run_of_the_same_session() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("notes.md");
+    std::fs::write(&path, "alpha\nbeta\n")?;
+    let bus = BusHandle::new();
+    let mut rt = BusRuntime::new(bus.clone());
+    let d = driver(&mut rt, dir.path())?;
+    d.send(vec![call(&json!([
+        {"id":"read","op":"read","path":"notes.md"}
+    ]))?])?;
+    let pages = d.read()?;
+    let version = pages[0]
+        .split_once("[version=")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(version, _)| version.to_owned())
+        .ok_or("missing version header")?;
+    d.send(vec![])?;
+    d.read()?;
+    d.next_run(&rt)?;
+    let mut edit = call(&json!([
+        {"id":"patch","path":"notes.md","version":version,"old_text":"alpha","new_text":"ALPHA"}
+    ]))?;
+    edit.name = "edit".into();
+    d.send(vec![edit])?;
+    d.approve(&bus, false, true)?;
+    let receipt = d.read()?;
+    assert!(receipt[0].contains("committed all"), "{receipt:?}");
+    assert_eq!(std::fs::read_to_string(&path)?, "ALPHA\nbeta\n");
+    d.send(vec![])?;
+    d.read()?;
+    let _ = rt.shutdown_graceful(WAIT, WAIT);
+    Ok(())
+}
+
+#[test]
+fn a_mode_change_invalidates_versions_minted_before_it() -> TestResult {
+    use vela_protocol::contracts::orchestrator::SetPolicyMode;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("notes.md");
+    std::fs::write(&path, "alpha\n")?;
+    let mut rt = BusRuntime::new(BusHandle::new());
+    let d = driver(&mut rt, dir.path())?;
+    d.send(vec![call(&json!([
+        {"id":"read","op":"read","path":"notes.md"}
+    ]))?])?;
+    let pages = d.read()?;
+    let version = pages[0]
+        .split_once("[version=")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(version, _)| version.to_owned())
+        .ok_or("missing version header")?;
+    let _ = rt.bus().send_command_wait(
+        Envelope::new(
+            d.trace.borrow().clone(),
+            SetPolicyMode {
+                session_id: d.trace.borrow().session_id.clone(),
+                policy_mode: PolicyMode::FullAuto,
+            },
+        ),
+        WAIT,
+    )??;
+    let mut edit = call(&json!([
+        {"id":"patch","path":"notes.md","version":version,"old_text":"alpha","new_text":"ALPHA"}
+    ]))?;
+    edit.name = "edit".into();
+    d.send(vec![edit])?;
+    let result = d.read()?;
+    assert!(result[0].contains("stale_version"), "{result:?}");
+    assert_eq!(std::fs::read_to_string(&path)?, "alpha\n");
+    d.send(vec![])?;
+    d.read()?;
+    let _ = rt.shutdown_graceful(WAIT, WAIT);
+    Ok(())
+}
+
+#[test]
 fn edit_checks_both_underlying_permissions_before_prompting() -> TestResult {
     for rule in ["tool:edit", "path:a"] {
         let dir = tempfile::tempdir()?;
@@ -574,7 +679,7 @@ fn replacing_file_during_edit_review_stops_before_the_first_write() -> TestResul
     std::fs::rename(root.join("pending"), root.join("b"))?;
     bus.send_command_wait(
         Envelope::new(
-            d.trace.clone(),
+            d.trace.borrow().clone(),
             ApprovalSubmit {
                 approval_id: event.approval_id,
                 decision: ApprovalDecision::AllowOnce,
