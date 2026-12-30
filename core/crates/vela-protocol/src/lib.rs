@@ -26,8 +26,8 @@ pub use domain::execution::{
     RunStatus, RunSummary, TokenUsage,
 };
 pub use domain::model::{
-    CacheHints, FinishReason, Modality, ModelCapabilities, ModelOptions, ModelVisibility,
-    ProfileSnapshot, ThinkingCapability, ThinkingEffort, ThinkingMode,
+    CacheHints, FinishReason, Modality, ModelCapabilities, ModelOptions, ModelPricing,
+    ModelVisibility, ProfileSnapshot, ThinkingCapability, ThinkingEffort, ThinkingMode,
 };
 pub use domain::tool::report::*;
 pub use domain::tool::{

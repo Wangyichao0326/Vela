@@ -34,7 +34,9 @@ pub(in crate::state::handler) fn config_result(
     }
     let after = match store.ui_view.overlay.as_ref() {
         Some(ActiveOverlay::ModelManager(menu)) => match &menu.pending {
-            Some(Pending::Save { id: pending, after }) if *pending == id => Some(after.clone()),
+            Some(Pending::Save { id: pending, after }) if *pending == id => {
+                Some(after.as_ref().clone())
+            }
             _ => None,
         },
         _ => None,

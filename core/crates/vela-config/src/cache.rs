@@ -14,6 +14,15 @@ use crate::pipeline::{models::ModelSettings, presets::directory};
 use crate::signed::{Channel, Document};
 
 const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+/// Single source of truth for the cache layout. Bump it whenever persisted
+/// feed record fields change (for example when `cost` became a retained field),
+/// so older caches trigger an unconditional re-fetch instead of skipping the
+/// new metadata via conditional requests.
+pub(crate) const CACHE_VERSION: u32 = 3;
+/// Oldest cache layout still deserializable as a startup fallback and for
+/// signed-release downgrade checks. Version 2 matches version 3 except it omits
+/// optional `cost` records.
+const MIN_READABLE_CACHE_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Cache {
@@ -29,7 +38,7 @@ pub(crate) struct Cache {
 impl Cache {
     pub fn empty() -> Self {
         Self {
-            version: 2,
+            version: CACHE_VERSION,
             checked_at: SystemTime::now(),
             etag: None,
             modified: None,
@@ -71,13 +80,17 @@ impl Cache {
         Ok(())
     }
 
+    pub fn is_current(&self) -> bool {
+        self.version == CACHE_VERSION
+    }
+
     pub fn read(path: Option<&Path>) -> Result<Option<Self>, PresetError> {
         let Some(bytes) = read(path, MAX_CACHE_BYTES)? else {
             return Ok(None);
         };
         let data: Self = serde_json::from_slice(&bytes)
             .map_err(|_| PresetError("invalid models.dev cache".into()))?;
-        if data.version != 2 {
+        if !(MIN_READABLE_CACHE_VERSION..=CACHE_VERSION).contains(&data.version) {
             return Err(PresetError("unsupported models.dev cache version".into()));
         }
         if !data.feed.is_empty() || data.signed.is_none() {
@@ -169,4 +182,40 @@ fn read(path: Option<&Path>, limit: u64) -> Result<Option<Vec<u8>>, PresetError>
         )));
     }
     Ok(Some(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readable_legacy_cache_is_marked_stale_and_unsupported_versions_are_rejected()
+    -> Result<(), PresetError> {
+        let temp = tempfile::tempdir().map_err(|e| PresetError(e.to_string()))?;
+        let path = temp.path().join("models_dev.json");
+        let legacy = format!(
+            r#"{{"version":{MIN_READABLE_CACHE_VERSION},"checked_at":{{"secs_since_epoch":1,"nanos_since_epoch":0}},
+                "etag":"\"stale\"","modified":null,"remote_ids":["opencode-go"],
+                "feed":{{"opencode-go":[{{"id":"glm-5.4","tool_call":true,"limit":{{"context":2000000}}}}]}},
+                "signed":null}}"#
+        );
+        std::fs::write(&path, legacy).map_err(|e| PresetError(e.to_string()))?;
+        let loaded =
+            Cache::read(Some(&path))?.ok_or_else(|| PresetError("missing legacy cache".into()))?;
+        assert!(!loaded.is_current());
+
+        for version in [MIN_READABLE_CACHE_VERSION - 1, CACHE_VERSION + 1] {
+            let mut unsupported = Cache::empty();
+            unsupported.version = version;
+            let bytes = serde_json::to_vec(&unsupported).map_err(|e| PresetError(e.to_string()))?;
+            std::fs::write(&path, bytes).map_err(|e| PresetError(e.to_string()))?;
+            let Err(error) = Cache::read(Some(&path)) else {
+                return Err(PresetError(format!(
+                    "unsupported cache version {version} accepted"
+                )));
+            };
+            assert_eq!(error.0, "unsupported models.dev cache version");
+        }
+        Ok(())
+    }
 }

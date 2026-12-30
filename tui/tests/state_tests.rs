@@ -3937,6 +3937,7 @@ fn run_metrics_deducts_queued_approval_waits_and_tracks_llm_tps()
                 ttft_ms: Some(400),
                 decode_ms: Some(1200),
             }),
+            cost_micros: Some(1200),
             success: true,
         }),
         t0 + Duration::from_millis(1650),
@@ -3977,6 +3978,7 @@ fn run_metrics_deducts_queued_approval_waits_and_tracks_llm_tps()
                 ttft_ms: Some(100),
                 decode_ms: Some(4900),
             }),
+            cost_micros: Some(9999),
             success: true,
         }),
         t0 + Duration::from_millis(1680),
@@ -4058,6 +4060,7 @@ fn run_metrics_deducts_queued_approval_waits_and_tracks_llm_tps()
                 ttft_ms: Some(200),
                 decode_ms: Some(2800),
             }),
+            cost_micros: None,
             success: true,
         }),
         t0 + Duration::from_millis(34_800),
@@ -4113,6 +4116,9 @@ fn run_metrics_deducts_queued_approval_waits_and_tracks_llm_tps()
     assert_eq!(metrics.llm.total_ttft_ms, 600);
     assert_eq!(metrics.llm.usage.input_tokens, 320);
     assert_eq!(metrics.llm.usage.output_tokens, 400);
+    // Child-run cost never leaks, and an unpriced parent step marks the total partial.
+    assert_eq!(metrics.llm.cost_micros, Some(1200));
+    assert!(metrics.llm.cost_partial);
     assert_eq!(metrics.tps().map(|v| (v * 10.0).round()), Some(1000.0));
     Ok(())
 }

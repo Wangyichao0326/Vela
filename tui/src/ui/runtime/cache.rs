@@ -106,6 +106,8 @@ fn hash_timeline_item(item: &TimelineItem, now: Instant, hasher: &mut impl Hashe
             metrics.llm.usage.cached_tokens.hash(hasher);
             metrics.llm.usage.cache_write_tokens.hash(hasher);
             metrics.llm.usage.reasoning_tokens.hash(hasher);
+            metrics.llm.cost_micros.hash(hasher);
+            metrics.llm.cost_partial.hash(hasher);
         }
     }
 }

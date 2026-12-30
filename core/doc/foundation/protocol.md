@@ -277,7 +277,15 @@ ModelCapabilities
 ├── input_modalities: Vec<Modality>        // Supported input modalities (default [Text])
 ├── output_modalities: Vec<Modality>       // Supported output modalities (default [Text])
 ├── context_window: Option<u32>            // Maximum context window tokens (optional)
-└── max_output_tokens: Option<u32>         // Maximum output tokens per turn (optional)
+├── max_output_tokens: Option<u32>         // Maximum output tokens per turn (optional)
+└── pricing: Option<ModelPricing>          // Per-million-token pricing for cost accounting (optional)
+
+ModelPricing
+├── input_per_mtok_micros: u64               // Uncached input rate in micro-USD per 1M tokens
+├── output_per_mtok_micros: u64              // Output (including reasoning) rate in micro-USD per 1M tokens
+├── cache_read_per_mtok_micros: Option<u64>  // Cache-read rate; falls back to the input rate when absent
+└── cache_write_per_mtok_micros: Option<u64> // Cache-write rate; falls back to the input rate when absent
+// Serialized as USD per 1M tokens: { input, output, cache_read?, cache_write? }
 
 ModelOptions
 ├── temperature: Option<f32>

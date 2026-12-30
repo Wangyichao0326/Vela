@@ -4347,6 +4347,79 @@ fn run_metrics_renders_cache_and_reasoning_stats_and_truncates_gracefully()
 }
 
 #[test]
+fn run_metrics_renders_cost_formatting_and_truncates_after_cost()
+-> Result<(), Box<dyn std::error::Error>> {
+    use vela_tui::state::{LlmRunStats, RunCompletionMetrics};
+
+    let origin = Instant::now();
+    let mut store = AppStore::with_tui_config(TuiConfig::default());
+    store.config.tui_config.ui.language = UiLanguage::English;
+    store.ui_view.scene = SceneState::Workspace;
+    let meta = dummy_meta("sess-cost-metrics", "Cost", "/repo").ok_or("metadata")?;
+    let sid = meta.session_id.clone();
+    let run_id = RunId::new("run-cost-metrics")?;
+    store
+        .sessions
+        .session_states
+        .insert(sid.clone(), SessionState::from_meta(meta));
+    store.sessions.active_session_id = Some(sid.clone());
+    let mut visual =
+        VisualRuntime::with_seed_and_origin(DEFAULT_STARFIELD_SEED, origin, ColorDepth::TrueColor);
+
+    let render_cost = |store: &mut AppStore,
+                       visual: &mut VisualRuntime,
+                       width: u16,
+                       cost_micros: Option<u64>,
+                       cost_partial: bool| {
+        if let Some(ws) = store.sessions.session_states.get_mut(&sid) {
+            ws.timeline_mut().pop();
+            ws.timeline_mut().push(TimelineItem::RunMetrics {
+                id: TimelineItemId::next(),
+                run_id: run_id.clone(),
+                metrics: RunCompletionMetrics {
+                    total_duration_ms: 5_000,
+                    approval_wait_ms: 0,
+                    llm: LlmRunStats {
+                        tps_tokens: 400,
+                        tps_duration_ms: 4_000,
+                        cost_micros,
+                        cost_partial,
+                        usage: TokenUsage {
+                            input_tokens: 20_000,
+                            output_tokens: 2_000,
+                            cached_tokens: Some(15_000),
+                            ..TokenUsage::default()
+                        },
+                        ..LlmRunStats::default()
+                    },
+                },
+            });
+        }
+        let (buf, _) = render_to_buffer(width, 12, store, visual, origin);
+        buffer_all_text(&buf)
+    };
+
+    let full = render_cost(&mut store, &mut visual, 100, Some(53_000), false);
+    assert!(full.contains("✓ 5.0s · 100.0 tok/s · $0.053 · cache 75%"));
+
+    // 40 cols leave a 36-col budget: cost stays right after tok/s while cache drops.
+    let narrow = render_cost(&mut store, &mut visual, 40, Some(53_000), false);
+    assert!(narrow.contains("✓ 5.0s · 100.0 tok/s · $0.053"));
+    assert!(!narrow.contains("cache 75%"));
+
+    assert!(render_cost(&mut store, &mut visual, 100, Some(53_000), true).contains("~$0.053"));
+    assert!(render_cost(&mut store, &mut visual, 100, Some(42), false).contains("<$0.0001"));
+    assert!(render_cost(&mut store, &mut visual, 100, Some(4_200), false).contains("$0.0042"));
+    // Threshold rounding stays consistent on both sides of $0.01 and $1.
+    assert!(render_cost(&mut store, &mut visual, 100, Some(9_999), false).contains("$0.01"));
+    assert!(render_cost(&mut store, &mut visual, 100, Some(999_999), false).contains("$1 "));
+    assert!(render_cost(&mut store, &mut visual, 100, Some(1_250_000), false).contains("$1.25"));
+    assert!(render_cost(&mut store, &mut visual, 100, Some(0), false).contains("· $0 ·"));
+    assert!(!render_cost(&mut store, &mut visual, 100, None, false).contains('$'));
+    Ok(())
+}
+
+#[test]
 fn shell_advisory_renders_an_amber_notice_instead_of_a_red_error()
 -> Result<(), Box<dyn std::error::Error>> {
     let now = Instant::now();

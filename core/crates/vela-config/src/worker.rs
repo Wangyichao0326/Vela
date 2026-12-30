@@ -244,6 +244,7 @@ impl PresetInputs {
         let age = self
             .cache
             .as_ref()
+            .filter(|cache| cache.is_current())
             .filter(|cache| self.channel.is_none() || cache.signed.is_some())
             .filter(|cache| ids.is_subset(&cache.remote_ids))
             .and_then(|c| c.checked_at.elapsed().ok())
@@ -352,9 +353,12 @@ async fn run(
                                 continue;
                             }
                         };
-                        // A 304 only covers the subset of providers retained in this cache.
-                        let validators = inputs.cache.as_ref()
-                            .filter(|c| ids.is_subset(&c.remote_ids))
+                        // A 304 only covers the subset of providers retained in this cache
+                        // at the current layout version.
+                        let validators = inputs
+                            .cache
+                            .as_ref()
+                            .filter(|c| c.is_current() && ids.is_subset(&c.remote_ids))
                             .map(|c| (c.etag.clone(), c.modified.clone()));
                         let previous = inputs.cache.as_ref().map(|c| c.checked_at);
                         fetch = Some(Box::pin(refresh::fetch((inputs.path.clone(), previous), inputs.channel.clone(), url, ids, validators)));

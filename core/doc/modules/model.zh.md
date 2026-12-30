@@ -130,7 +130,7 @@ ModelGenerateReply
 | **`ModelToolCallDelta`** | `index: usize`, `tool_call_id: Option<ToolCallId>`, `tool_name: Option<String>`, `arguments_delta: String`, `attempt: u32` | 模型流式生成工具调用名称或较长 JSON 参数时实时广播，如实反馈进度 |
 | **`ModelStreamReset`** | `failed_attempt: u32`, `next_attempt: u32`, `reason: String` | 已开始流式输出后中途断线、且决定执行重试时广播，通知 `Gateway`/前端清空本 Step 已缓冲的流式内容 |
 | **`ModelRequestStarted`** | `model_id: String`, `provider: String`, `attempt: u32` | 单次请求（含重试）正式发出前广播，供状态栏展示或审计观测 |
-| **`ModelRequestFinished`** | `model_id: String`, `provider: String`, `usage: Option<TokenUsage>`, `timing: Option<ModelRequestTiming>`, `success: bool` | 请求成功完成或最终失败时广播，供计费与耗时观测 |
+| **`ModelRequestFinished`** | `model_id: String`, `provider: String`, `usage: Option<TokenUsage>`, `timing: Option<ModelRequestTiming>`, `cost_micros: Option<u64>`, `success: bool` | 请求成功完成或最终失败时广播，供计费与耗时观测。`cost_micros` 是按路由模型 `pricing` 估算的本次花费（micro-USD），模型未声明定价时为 `null` |
 
 ---
 

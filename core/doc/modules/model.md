@@ -130,7 +130,7 @@ Used by `Gateway` or config checks to query currently available providers and mo
 | **`ModelToolCallDelta`** | `index: usize`, `tool_call_id: Option<ToolCallId>`, `tool_name: Option<String>`, `arguments_delta: String`, `attempt: u32` | Broadcast in real time as the model streams tool call names or long JSON arguments to report progress |
 | **`ModelStreamReset`** | `failed_attempt: u32`, `next_attempt: u32`, `reason: String` | Broadcast when a stream disconnects mid-way after output has begun and a retry is scheduled, instructing `Gateway`/frontends to clear buffered partial content for this step |
 | **`ModelRequestStarted`** | `model_id: String`, `provider: String`, `attempt: u32` | Broadcast right before each request (including retries) is sent, for status bar display or audit observability |
-| **`ModelRequestFinished`** | `model_id: String`, `provider: String`, `usage: Option<TokenUsage>`, `timing: Option<ModelRequestTiming>`, `success: bool` | Broadcast when a request succeeds or finally fails, for billing and latency observability |
+| **`ModelRequestFinished`** | `model_id: String`, `provider: String`, `usage: Option<TokenUsage>`, `timing: Option<ModelRequestTiming>`, `cost_micros: Option<u64>`, `success: bool` | Broadcast when a request succeeds or finally fails, for billing and latency observability. `cost_micros` is the request cost in micro-USD estimated from the routed model's `pricing`, or `null` when the model declares no pricing |
 
 ---
 

@@ -186,7 +186,7 @@ fn collect_run_metric_extras(
     metrics: &RunCompletionMetrics,
     language: UiLanguage,
 ) -> Vec<Cow<'static, str>> {
-    let mut segments = Vec::with_capacity(4);
+    let mut segments = Vec::with_capacity(5);
     if let Some(tps) = metrics.tps() {
         let formatted = format!("{tps:.1}");
         segments.push(i18n::format(
@@ -194,6 +194,12 @@ fn collect_run_metric_extras(
             "timeline-run-tps",
             &[("tps", &formatted)],
         ));
+    }
+    if let Some(cost_micros) = metrics.llm.cost_micros {
+        segments.push(Cow::Owned(format_usd(
+            cost_micros,
+            metrics.llm.cost_partial,
+        )));
     }
     let usage = &metrics.llm.usage;
     if let Some(ratio) = usage.cache_hit_ratio() {
@@ -231,6 +237,24 @@ fn collect_run_metric_extras(
         segments.push(text);
     }
     segments
+}
+
+/// Formats micro-USD as a compact dollar amount with trailing zeros trimmed,
+/// so values around `$0.01` and `$1` keep a stable width.
+///
+/// Rates originate from models.dev in USD, so the currency symbol is not localized.
+fn format_usd(micros: u64, partial: bool) -> String {
+    let prefix = if partial { "~" } else { "" };
+    if micros == 0 {
+        return format!("{prefix}$0");
+    }
+    if micros < 100 {
+        return format!("{prefix}<$0.0001");
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let usd = format!("{:.4}", (micros as f64) / 1_000_000.0);
+    let trimmed = usd.trim_end_matches('0').trim_end_matches('.');
+    format!("{prefix}${trimmed}")
 }
 
 fn layout_run_metric_segments(

@@ -269,6 +269,20 @@ models = ["gpt-5.4-mini"]
 
 只有发往对应官方 HTTPS 端点的用户请求或已授权的搜索工具请求才可使用托管搜索。Anthropic 使用 `api.anthropic.com`，Gemini 使用 `generativelanguage.googleapis.com`。代理或不受支持的路径会触发警告，保留配置的主机与协议并省略搜索工具。启用后由模型自行决定是否搜索和如何搜索。models.dev 的远端数据无权更改协议或搜索能力。
 
+#### 模型定价
+
+`capabilities.pricing` 是可选的每百万 Token 美元定价，用于估算请求花费：`input` 与 `output` 必填，`cache_read` 与 `cache_write` 可选，缺省时回退到 `input` 单价。models.dev 收录的模型会继承其 `cost` 元数据；远端记录格式错误时只丢弃定价，不会丢弃模型本身。本地或网关模型没有目录条目时可直接手写该表。定价是整体替换的原子记录：本地 `pricing` 表会完整替换继承的单价，不会混入远端缓存单价。花费仅为观测用的估算值，不影响路由与计费。
+
+```toml
+# providers.toml
+[providers.local]
+default_protocol = "chat_completions"
+base_url = "http://localhost:8080/v1"
+models = [
+  { id = "local:7b", capabilities = { pricing = { input = 0.2, output = 0.8, cache_read = 0.02 } } },
+]
+```
+
 #### 将联网搜索作为工具使用
 
 在用户全局 `core.toml` 中设置 `[web_search]`。项目配置不能修改搜索路由。以下示例使用名为 `cloud` 的 DeepSeek 供应商，已有供应商时直接在 `model` 中填写对应的 `模型 ID:供应商名称` 即可。

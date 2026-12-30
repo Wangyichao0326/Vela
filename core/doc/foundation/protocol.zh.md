@@ -277,7 +277,15 @@ ModelCapabilities
 ├── input_modalities: Vec<Modality>        // 支持的输入模态（默认 [Text]）
 ├── output_modalities: Vec<Modality>       // 支持的输出模态（默认 [Text]）
 ├── context_window: Option<u32>            // 最大上下文窗口 Token 数（可选）
-└── max_output_tokens: Option<u32>         // 单次最大输出 Token 数（可选）
+├── max_output_tokens: Option<u32>         // 单次最大输出 Token 数（可选）
+└── pricing: Option<ModelPricing>          // 每百万 Token 定价，用于花费估算（可选）
+
+ModelPricing
+├── input_per_mtok_micros: u64               // 未命中缓存的输入单价，单位 micro-USD / 1M tokens
+├── output_per_mtok_micros: u64              // 输出（含推理）单价，单位 micro-USD / 1M tokens
+├── cache_read_per_mtok_micros: Option<u64>  // 缓存读取单价，缺省时回退到输入单价
+└── cache_write_per_mtok_micros: Option<u64> // 缓存写入单价，缺省时回退到输入单价
+// 序列化为 USD / 1M tokens：{ input, output, cache_read?, cache_write? }
 
 ModelOptions
 ├── temperature: Option<f32>

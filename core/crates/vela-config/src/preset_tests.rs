@@ -1056,6 +1056,59 @@ default_protocol = "messages"
 }
 
 #[test]
+fn feed_pricing_reaches_templates_and_local_overrides_replace_it_wholesale() -> Result {
+    use vela_protocol::ModelPricing;
+    let feed = parse_feed(
+        br#"{"openai":{"models":{
+        "priced":{"id":"priced","tool_call":true,"limit":{"context":8000},
+          "cost":{"input":3.0,"output":15.0,"cache_read":0.3,"cache_write":3.75}},
+        "malformed":{"id":"malformed","tool_call":true,"limit":{"context":8000},
+          "cost":{"input":"3.0","output":15.0}}
+    }}}"#,
+    )?;
+    let patch = toml::from_str(
+        r#"
+id = "openai"
+models = [{ id = "priced", capabilities = { pricing = { input = 1.0, output = 2.0 } } }]
+"#,
+    )?;
+    let settings = crate::pipeline::models::ModelSettings {
+        presets: vec![patch],
+        ..Default::default()
+    };
+    let presets = crate::pipeline::presets::compose(Some(&feed), &settings)?;
+    let openai = presets
+        .providers
+        .iter()
+        .find(|p| p.id == "openai")
+        .ok_or("missing openai")?;
+    let priced = openai
+        .models
+        .iter()
+        .find(|m| m.id == "priced")
+        .ok_or("missing priced")?;
+    // Local `pricing` replaces the whole record: inherited cache rates do not leak in.
+    assert_eq!(
+        priced.capabilities.pricing,
+        Some(ModelPricing {
+            input_per_mtok_micros: 1_000_000,
+            output_per_mtok_micros: 2_000_000,
+            cache_read_per_mtok_micros: None,
+            cache_write_per_mtok_micros: None,
+        })
+    );
+    // Malformed remote cost keeps the model and only drops pricing.
+    let malformed = openai
+        .models
+        .iter()
+        .find(|m| m.id == "malformed")
+        .ok_or("dropped malformed")?;
+    assert_eq!(malformed.capabilities.pricing, None);
+    assert_eq!(malformed.capabilities.context_window, Some(8000));
+    Ok(())
+}
+
+#[test]
 fn openai_feed_keeps_xhigh_distinct_from_max() -> Result {
     use vela_protocol::ThinkingEffort::{High, Low, Max, Medium, Off, XHigh};
 

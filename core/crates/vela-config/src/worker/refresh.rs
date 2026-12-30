@@ -59,6 +59,7 @@ pub(super) async fn fetch(
         let file = acquire(&path).await?;
         // A peer may have completed the same refresh since our last read.
         if let Ok(Some(cache)) = Cache::read(Some(&path))
+            && cache.is_current()
             && previous.is_none_or(|old| cache.checked_at > old)
             && ids.is_subset(&cache.remote_ids)
             && (channel.is_none() || cache.signed.is_some())

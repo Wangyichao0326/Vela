@@ -125,7 +125,7 @@ pub(crate) async fn fetch(
     }
     let feed = models_dev::parse(&bytes, remote_ids.iter().map(String::as_str))?;
     Ok(Some(Cache {
-        version: 2,
+        version: crate::cache::CACHE_VERSION,
         signed: None,
         checked_at: SystemTime::now(),
         etag,

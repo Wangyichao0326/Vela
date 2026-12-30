@@ -25,6 +25,10 @@ pub struct LlmRunStats {
     pub tps_tokens: u64,
     /// Effective LLM generation duration in milliseconds used as the TPS denominator.
     pub tps_duration_ms: u64,
+    /// Estimated total cost in micro-USD (`1e-6` USD) for priced `UserFacing` requests.
+    pub cost_micros: Option<u64>,
+    /// `true` when at least one successful request lacked pricing metadata.
+    pub cost_partial: bool,
 }
 
 impl LlmRunStats {
@@ -32,6 +36,11 @@ impl LlmRunStats {
     pub fn record_request(&mut self, event: &ModelRequestFinished) {
         if !event.success {
             return;
+        }
+        if let Some(cost) = event.cost_micros {
+            self.cost_micros = Some(self.cost_micros.unwrap_or(0).saturating_add(cost));
+        } else if event.usage.is_some() {
+            self.cost_partial = true;
         }
         let Some(timing) = event.timing else {
             return;
@@ -172,6 +181,7 @@ mod tests {
                 ttft_ms,
                 decode_ms,
             }),
+            cost_micros: None,
             success: true,
         }
     }
@@ -179,11 +189,20 @@ mod tests {
     #[test]
     fn llm_stats_prefers_streaming_decode_window_and_falls_back_on_short_burst() {
         let mut stats = LlmRunStats::default();
-        stats.record_request(&finished_request(200, 2500, Some(500), Some(2000)));
+        let mut priced = finished_request(200, 2500, Some(500), Some(2000));
+        priced.cost_micros = Some(1250);
+        stats.record_request(&priced);
         assert_eq!(stats.tps_tokens, 200);
         assert_eq!(stats.tps_duration_ms, 2000);
         assert_eq!(stats.first_ttft_ms, Some(500));
         assert_eq!(stats.tps().map(|v| (v * 10.0).round()), Some(1000.0));
+        assert_eq!(stats.cost_micros, Some(1250));
+        assert!(!stats.cost_partial);
+
+        // Missing pricing marks the accumulated cost as partial.
+        stats.record_request(&finished_request(10, 400, None, None));
+        assert_eq!(stats.cost_micros, Some(1250));
+        assert!(stats.cost_partial);
 
         // Very short decode window (<20ms) falls back to full attempt duration.
         let mut burst = LlmRunStats::default();

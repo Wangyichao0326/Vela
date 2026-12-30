@@ -323,3 +323,75 @@ fn a_stale_process_cannot_overwrite_a_newer_release() -> Result {
     assert_eq!(fs::read(path)?, bytes);
     Ok(())
 }
+
+#[test]
+fn stale_cache_without_cost_stays_usable_and_refreshes_unconditionally() -> Result {
+    use vela_protocol::{ModelPricing, ThinkingEffort};
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    fs::write(dir.join("core.toml"), OFFLINE)?;
+    fs::write(
+        dir.join("providers.toml"),
+        "[providers.go]\npreset='opencode-go'\nmodels=['glm-5.4','remote-only']\n",
+    )?;
+    fs::write(
+        dir.join("state.toml"),
+        "[thinking_efforts.go]\n'remote-only'='max'\n",
+    )?;
+    let cache = dir.join("cache/models.dev.json");
+    fs::create_dir_all(cache.parent().ok_or("cache parent")?)?;
+    // A v2 cache lacks `cost`, but startup still needs its remote-only model metadata
+    // to validate saved thinking efforts before the unconditional refresh runs.
+    fs::write(
+        &cache,
+        r#"{"version":2,"checked_at":{"secs_since_epoch":1,"nanos_since_epoch":0},
+            "etag":"\"stale\"","modified":"Tue, 29 Dec 2026 00:00:00 GMT","remote_ids":["opencode-go"],
+            "feed":{"opencode-go":[
+                {"id":"glm-5.4","tool_call":true,"limit":{"context":2000000}},
+                {"id":"remote-only","tool_call":true,"reasoning":true,
+                 "reasoning_options":[{"type":"effort","values":["low","high","max"]}],
+                 "limit":{"context":1048576,"output":1048576}}
+            ]},
+            "signed":null}"#,
+    )?;
+    let feed = r#"{"opencode-go":{"id":"opencode-go","models":{
+        "glm-5.4":{"id":"glm-5.4","tool_call":true,"limit":{"context":2000000,"output":96000},
+          "cost":{"input":1.4,"output":4.4,"cache_read":0.26}},
+        "remote-only":{"id":"remote-only","tool_call":true,"reasoning":true,
+          "reasoning_options":[{"type":"effort","values":["low","high","max"]}],
+          "limit":{"context":1048576,"output":1048576}}
+    }}}"#;
+    let (url, server) = host(vec![feed.into()])?;
+    let bus = BusHandle::new();
+    let mut runtime = BusRuntime::new(bus.clone());
+    mount(&mut runtime, dir, url)?;
+    let before = request(&bus, ConfigGetProviders)??;
+    assert_eq!(before.providers["go"].models[0].capabilities.pricing, None);
+    assert!(
+        before.providers["go"].models[1]
+            .capabilities
+            .thinking
+            .supported_efforts
+            .contains(&ThinkingEffort::Max)
+    );
+    request(&bus, ConfigRefreshPresets)??;
+    let after = request(&bus, ConfigGetProviders)??;
+    assert_eq!(
+        after.providers["go"].models[0].capabilities.pricing,
+        Some(ModelPricing {
+            input_per_mtok_micros: 1_400_000,
+            output_per_mtok_micros: 4_400_000,
+            cache_read_per_mtok_micros: Some(260_000),
+            cache_write_per_mtok_micros: None,
+        })
+    );
+    let text = fs::read_to_string(&cache)?;
+    assert!(text.contains("\"version\":3"), "{text:.40}");
+    assert!(text.contains("\"cost\""), "{text:.40}");
+    let requests = server.join().map_err(|_| "server")??;
+    assert_eq!(requests.len(), 1);
+    let headers = requests[0].to_ascii_lowercase();
+    assert!(!headers.contains("if-none-match"), "{headers}");
+    assert!(!headers.contains("if-modified-since"), "{headers}");
+    Ok(())
+}

@@ -269,6 +269,20 @@ models = ["gpt-5.4-mini"]
 
 Hosted search is available only for user requests or authorized search-tool requests sent to the corresponding official HTTPS endpoints (`api.anthropic.com` for Anthropic, `generativelanguage.googleapis.com` for Gemini). Proxies or unsupported paths trigger a warning, preserving the configured host and protocol while omitting the search tool. When enabled, the model decides whether and how to search. Remote data from models.dev cannot alter protocols or search capabilities.
 
+#### Model Pricing
+
+`capabilities.pricing` is optional per-million-token pricing in USD, used to estimate request cost: `input` and `output` are required, `cache_read` and `cache_write` are optional and fall back to the `input` rate. Models served by models.dev inherit its `cost` metadata; a malformed remote record only drops the pricing, never the model. Write the table explicitly for local or gateway models that publish no directory entry. Pricing is one atomic record: a local `pricing` table replaces any inherited rates wholesale, so unreferenced cache rates cannot leak in from remote metadata. Costs are estimates for observability only and never affect routing or billing.
+
+```toml
+# providers.toml
+[providers.local]
+default_protocol = "chat_completions"
+base_url = "http://localhost:8080/v1"
+models = [
+  { id = "local:7b", capabilities = { pricing = { input = 0.2, output = 0.8, cache_read = 0.02 } } },
+]
+```
+
 #### Using Web Search as a Tool
 
 Configure `[web_search]` in user global `core.toml`; project config cannot modify search routing. The example below uses a DeepSeek provider named `cloud`; if you already have a provider, enter its `model_id:provider_name` in `model`:

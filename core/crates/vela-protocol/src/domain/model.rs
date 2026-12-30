@@ -173,6 +173,118 @@ pub enum ThinkingMode {
     BinaryLevel,
 }
 
+/// Per-million-token pricing in micro-USD (`1e-6` USD) for exact integer cost accounting.
+///
+/// Serializes and deserializes as USD per 1M tokens (`{ input, output, cache_read?, cache_write? }`)
+/// to match `models.dev` and keep user TOML readable while preserving `Eq` on [`ModelCapabilities`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ModelPricing {
+    /// Standard uncached input token cost in micro-USD per 1M tokens.
+    pub input_per_mtok_micros: u64,
+    /// Output token cost (including reasoning) in micro-USD per 1M tokens.
+    pub output_per_mtok_micros: u64,
+    /// Cache-read input token cost in micro-USD per 1M tokens, if billed separately.
+    pub cache_read_per_mtok_micros: Option<u64>,
+    /// Cache-write input token cost in micro-USD per 1M tokens, if billed separately.
+    pub cache_write_per_mtok_micros: Option<u64>,
+}
+
+/// Upper bound (`$1,000,000` / 1M tokens) guaranteeing safe `f64 -> u64` micro-USD conversion.
+const MAX_USD_PER_MTOK: f64 = 1_000_000.0;
+const MICROS_PER_USD: f64 = 1_000_000.0;
+
+impl ModelPricing {
+    /// Converts a USD-per-1M-tokens price into micro-USD, rejecting negative, non-finite, or huge values.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn usd_to_micros(usd: f64) -> Option<u64> {
+        if !usd.is_finite() || !(0.0..=MAX_USD_PER_MTOK).contains(&usd) {
+            return None;
+        }
+        Some((usd * MICROS_PER_USD).round() as u64)
+    }
+
+    /// Computes total cost in micro-USD (`1e-6` USD) for a normalized [`crate::TokenUsage`].
+    ///
+    /// Expects `input_tokens` to already include cached reads and writes, and `output_tokens`
+    /// to already include reasoning tokens. Missing cache rates fall back to the input rate.
+    #[must_use]
+    pub fn estimate_cost_micros(&self, usage: &crate::TokenUsage) -> u64 {
+        let cached = usage.cached_tokens.unwrap_or(0).min(usage.input_tokens);
+        let cache_write = usage
+            .cache_write_tokens
+            .unwrap_or(0)
+            .min(usage.input_tokens.saturating_sub(cached));
+        let uncached = usage
+            .input_tokens
+            .saturating_sub(cached)
+            .saturating_sub(cache_write);
+        let cache_read_rate = self
+            .cache_read_per_mtok_micros
+            .unwrap_or(self.input_per_mtok_micros);
+        let cache_write_rate = self
+            .cache_write_per_mtok_micros
+            .unwrap_or(self.input_per_mtok_micros);
+        // Each product is in picodollars (1e-12 USD): tokens * (micro-USD / 1e6 tokens).
+        let pico = u128::from(uncached) * u128::from(self.input_per_mtok_micros)
+            + u128::from(cached) * u128::from(cache_read_rate)
+            + u128::from(cache_write) * u128::from(cache_write_rate)
+            + u128::from(usage.output_tokens) * u128::from(self.output_per_mtok_micros);
+        let rounded_micros = pico.saturating_add(500_000) / 1_000_000;
+        u64::try_from(rounded_micros).unwrap_or(u64::MAX)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModelPricing {
+    input: f64,
+    output: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_read: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_write: Option<f64>,
+}
+
+impl Serialize for ModelPricing {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[allow(clippy::cast_precision_loss)]
+        let to_usd = |micros: u64| (micros as f64) / MICROS_PER_USD;
+        RawModelPricing {
+            input: to_usd(self.input_per_mtok_micros),
+            output: to_usd(self.output_per_mtok_micros),
+            cache_read: self.cache_read_per_mtok_micros.map(to_usd),
+            cache_write: self.cache_write_per_mtok_micros.map(to_usd),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ModelPricing {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawModelPricing::deserialize(deserializer)?;
+        let parse = |field, value| {
+            Self::usd_to_micros(value).ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "pricing.{field} must be a finite number in [0, {MAX_USD_PER_MTOK}]"
+                ))
+            })
+        };
+        Ok(Self {
+            input_per_mtok_micros: parse("input", raw.input)?,
+            output_per_mtok_micros: parse("output", raw.output)?,
+            cache_read_per_mtok_micros: raw
+                .cache_read
+                .map(|val| parse("cache_read", val))
+                .transpose()?,
+            cache_write_per_mtok_micros: raw
+                .cache_write
+                .map(|val| parse("cache_write", val))
+                .transpose()?,
+        })
+    }
+}
+
 /// Capability matrix advertised by a configured model specification.
 #[allow(
     clippy::struct_excessive_bools,
@@ -203,6 +315,9 @@ pub struct ModelCapabilities {
     pub context_window: Option<u32>,
     /// Maximum single-response output tokens, if constrained.
     pub max_output_tokens: Option<u32>,
+    /// Optional per-million-token pricing in micro-USD for real cost accounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricing>,
 }
 
 impl Default for ModelCapabilities {
@@ -219,6 +334,7 @@ impl Default for ModelCapabilities {
             output_modalities: vec![Modality::Text],
             context_window: None,
             max_output_tokens: None,
+            pricing: None,
         }
     }
 }
@@ -305,4 +421,85 @@ pub struct ProfileSnapshot {
     pub max_steps: u32,
     /// Sampling and reasoning parameters.
     pub model_options: ModelOptions,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_pricing_serde_round_trips_and_rejects_invalid_values() -> Result<(), serde_json::Error>
+    {
+        let pricing = ModelPricing {
+            input_per_mtok_micros: 3_000_000,
+            output_per_mtok_micros: 15_000_000,
+            cache_read_per_mtok_micros: Some(300_000),
+            cache_write_per_mtok_micros: Some(3_750_000),
+        };
+        let json = serde_json::to_string(&pricing)?;
+        let decoded: ModelPricing = serde_json::from_str(&json)?;
+        assert_eq!(decoded, pricing);
+
+        let minimal: ModelPricing = serde_json::from_str(r#"{"input":0.15,"output":1.2}"#)?;
+        assert_eq!(
+            minimal,
+            ModelPricing {
+                input_per_mtok_micros: 150_000,
+                output_per_mtok_micros: 1_200_000,
+                cache_read_per_mtok_micros: None,
+                cache_write_per_mtok_micros: None,
+            }
+        );
+
+        assert!(serde_json::from_str::<ModelPricing>(r#"{"input":-1.0,"output":2.0}"#).is_err());
+        assert!(
+            serde_json::from_str::<ModelPricing>(r#"{"input":1000000.1,"output":2.0}"#).is_err()
+        );
+        assert!(
+            serde_json::from_str::<ModelPricing>(r#"{"input":1.0,"output":2.0,"extra":3.0}"#)
+                .is_err()
+        );
+        assert_eq!(ModelPricing::usd_to_micros(f64::NAN), None);
+        assert_eq!(ModelPricing::usd_to_micros(f64::INFINITY), None);
+        assert_eq!(ModelPricing::usd_to_micros(0.0), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn model_pricing_estimates_normalized_usage_without_double_counting() {
+        let usage = crate::TokenUsage {
+            input_tokens: 20_000,
+            output_tokens: 2_000,
+            cached_tokens: Some(15_000),
+            cache_write_tokens: Some(4_000),
+            reasoning_tokens: Some(1_000),
+        };
+        let full = ModelPricing {
+            input_per_mtok_micros: 3_000_000,
+            output_per_mtok_micros: 15_000_000,
+            cache_read_per_mtok_micros: Some(300_000),
+            cache_write_per_mtok_micros: Some(3_750_000),
+        };
+        // 1k * $3 + 15k * $0.3 + 4k * $3.75 + 2k * $15 = 3k + 4.5k + 15k + 30k = 52.5k micros.
+        assert_eq!(full.estimate_cost_micros(&usage), 52_500);
+
+        // Missing cache rates fall back to the input rate: 20k * $3 + 2k * $15 = 90k micros.
+        let base_only = ModelPricing {
+            cache_read_per_mtok_micros: None,
+            cache_write_per_mtok_micros: None,
+            ..full
+        };
+        assert_eq!(base_only.estimate_cost_micros(&usage), 90_000);
+
+        // Oversized cache counts clamp instead of underflowing uncached input tokens.
+        let clamped_usage = crate::TokenUsage {
+            input_tokens: 100,
+            output_tokens: 0,
+            cached_tokens: Some(80),
+            cache_write_tokens: Some(50),
+            reasoning_tokens: None,
+        };
+        // 80 * $0.3 + 20 * $3.75 = 24 + 75 = 99 micros.
+        assert_eq!(full.estimate_cost_micros(&clamped_usage), 99);
+    }
 }

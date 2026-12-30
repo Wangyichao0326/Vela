@@ -200,6 +200,8 @@ pub struct ModelRequestFinished {
     pub usage: Option<TokenUsage>,
     /// Timing metrics recorded for this request when available.
     pub timing: Option<ModelRequestTiming>,
+    /// Estimated request cost in micro-USD (`1e-6` USD) when the routed model declares pricing.
+    pub cost_micros: Option<u64>,
     /// Whether the request succeeded.
     pub success: bool,
 }

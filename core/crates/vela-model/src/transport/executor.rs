@@ -517,6 +517,7 @@ fn record_terminal_success(
         ttft_ms: attempt_timing.ttft.map(duration_to_ms),
         decode_ms: attempt_timing.decode.map(duration_to_ms),
     };
+    let cost_micros = request_cost(ctx.route, &usage);
     tracing::debug!(
         provider = %ctx.route.provider_name,
         model = %ctx.route.wire_model_id,
@@ -531,6 +532,7 @@ fn record_terminal_success(
         reasoning_tokens = ?usage.reasoning_tokens,
         cache_hit_ratio = ?usage.cache_hit_ratio(),
         reasoning_ratio = ?usage.reasoning_ratio(),
+        cost_micros = ?cost_micros,
         "model request completed"
     );
     emit_finished_if_visible(&ctx.as_meta(), ctx.route, Some(usage), Some(timing), true);
@@ -570,6 +572,13 @@ fn compute_backoff_delay(
     }
 }
 
+fn request_cost(route: &ResolvedRoute, usage: &TokenUsage) -> Option<u64> {
+    route
+        .capabilities
+        .pricing
+        .map(|pricing| pricing.estimate_cost_micros(usage))
+}
+
 fn emit_finished_if_visible(
     meta: &ExecutionMeta<'_>,
     route: &ResolvedRoute,
@@ -580,6 +589,7 @@ fn emit_finished_if_visible(
     if meta.request.visibility != ModelVisibility::UserFacing {
         return;
     }
+    let cost_micros = usage.as_ref().and_then(|usage| request_cost(route, usage));
     meta.bus.publish_event(&Envelope::new(
         meta.trace.clone(),
         ModelRequestFinished {
@@ -587,6 +597,7 @@ fn emit_finished_if_visible(
             provider: route.provider_name.clone(),
             usage,
             timing,
+            cost_micros,
             success,
         },
     ));

@@ -92,7 +92,7 @@ pub(crate) enum AfterSave {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Pending {
-    Save { id: u64, after: AfterSave },
+    Save { id: u64, after: Box<AfterSave> },
     Test(u64),
 }
 

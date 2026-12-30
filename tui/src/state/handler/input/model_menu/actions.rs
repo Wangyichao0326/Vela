@@ -335,7 +335,10 @@ pub(super) fn submit(
         return;
     };
     let id = next_request();
-    menu.pending = Some(Pending::Save { id, after });
+    menu.pending = Some(Pending::Save {
+        id,
+        after: Box::new(after),
+    });
     effects.push(StateEffect::EditModelConfig {
         id,
         request: ConfigEditModels { revision, edit },

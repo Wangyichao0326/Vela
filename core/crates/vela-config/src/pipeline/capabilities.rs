@@ -269,7 +269,12 @@ fn validate(
 
 fn overlay(base: &mut Table, patch: &Table) {
     for (key, value) in patch {
-        if let (Some(Value::Table(old)), Value::Table(new)) = (base.get_mut(key), value) {
+        // Pricing is one atomic record: a local `pricing` table replaces inherited
+        // rates wholesale instead of mixing user prices with remote ones.
+        let replace_wholesale = key == "pricing";
+        if !replace_wholesale
+            && let (Some(Value::Table(old)), Value::Table(new)) = (base.get_mut(key), value)
+        {
             overlay(old, new);
         } else {
             base.insert(key.clone(), value.clone());
