@@ -9,7 +9,7 @@
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1C1C1C.svg)](https://linux.do/)
 
 <p align="center">
-  <img src="doc/assets/demo.gif" alt="Vela demo: welcome screen pixel starfield and workspace diff approval" width="840" />
+  <img src="doc/assets/demo.gif" alt="Vela demo: Flash (Worker) fixes a bug that cancels free shipping when a coupon is applied. Pro (Manager) checks the $50 cutoff and verifies that all five tests pass." width="840" title="Model responses are scripted by a local mock; Vela's delegation, file edits, and test runs are real (see scripts/demo.tape)." />
 </p>
 
 ---
@@ -17,6 +17,7 @@
 ## What Makes Vela Different
 
 * **Vela Is Not Just a Tool**: `Vela` is a reliable partner, not a tool that merely follows orders. `Vela`'s core philosophy is to give the LLM a more human touch, letting the LLM-driven Agent collaborate with you like a dependable teammate—diligent, responsible, and patient. Rather than chasing extreme token efficiency, `Vela` prioritizes higher-quality, more accountable delivery.
+* **Manager and Worker**: You can put a stronger, pricier model in the Manager seat to talk through plans with you and check the final result, while a cheaper Worker handles reading code, editing files, and running tests. That gives you more room to balance cost against delivery quality. Even when one model directs itself, Manager and Worker keep separate contexts and prompts—no matter how much code Worker reads or how many tests it runs, Manager is less likely to lose track of what you asked for in the first place.
 * **Simple Architecture**: `Vela`'s architecture is clean and well-structured, with virtually no barrier to understanding and easy extensibility. You can have `Vela` add new capabilities for yourself and craft a `Vela` tailored to your workflow.
 * **Interaction Experience**: `Vela` aims for a natural interaction flow that guides your attention effortlessly. Without forced novelty, your habits from other tools transfer to `Vela` at zero cost; `Vela` never hides the LLM's execution trace, keeping its entire working process transparent to you.
 * **Aesthetic Craft**: Inside and out, every part of `Vela` strives for a restrained, tactile aesthetic, with every UI detail and animation carefully polished.
@@ -74,7 +75,7 @@ During local development in the repo, you can also run `just install` or `cargo 
 ### First-Time Setup
 
 1. Launch `vela` and type `/provider` on the welcome screen to add a provider account (connecting to local LM Studio, vLLM, or llama.cpp requires no API key by default).
-2. Type `/model`, highlight a model, then press `Space` and `Enter` to set it as Manager. Press `→` to adjust thinking effort or `Esc` to close the list.
+2. Type `/model`, highlight a model, and press `Space` to open the role menu. Choose Set as Manager and press `Enter` (or `→`) to apply. Optional: do the same on another model (or the same one) to set a Worker and turn on delegation; choose Remove Worker to turn it off. Press `→` to adjust thinking effort or `Esc` to close.
 3. Press `Shift+Tab` or type `/policy` to choose a permission mode (default: `workspace auto`).
 
 ### Common Launch Modes
@@ -111,7 +112,7 @@ vela --check-config         # Validate config file syntax and cross-field constr
 
 | Command | Alias | Description |
 |---|---|---|
-| `/model` | `/m` | Switch model, adjust reasoning effort, or open model management |
+| `/model` | `/m` | Set Manager/Worker roles, switch model, adjust reasoning effort, or open model management |
 | `/provider` | — | Add, test connectivity, or remove providers, and sync model preset catalogs |
 | `/policy` | — | Switch permission mode (`interactive` / `workspace auto` / `full auto`) |
 | `/session` | `/s` | Browse and switch historical sessions in the current workspace |
@@ -130,9 +131,9 @@ vela --check-config         # Validate config file syntax and cross-field constr
 
 Run `vela --show-paths` to inspect the actual configuration paths on your system (defaults to `~/.config/vela/` on Linux and `%APPDATA%\vela\` on Windows).
 
-* **`core.toml`**: Default model, global permission mode, custom profiles, tool timeouts, and search settings.
+* **`core.toml`**: Default model, Manager and Worker (`[hybrid]`), global permission mode, custom profiles, tool timeouts, and search settings.
 * **`providers.toml`**: Enabled providers, credentials (referencing environment variables via `api_key_env` is recommended), and model lists.
-* **`presets.toml` / `state.toml`**: Candidate template overrides, plus model and reasoning effort selections auto-saved by the UI.
+* **`presets.toml` / `state.toml`**: Candidate template overrides, plus model, Worker, and reasoning effort selections auto-saved by the UI.
 * **`tui.toml`**: Frame rate, reading column width (default 88 columns), language, animations, and custom keybindings.
 
 <details>

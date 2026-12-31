@@ -9,7 +9,7 @@
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1C1C1C.svg)](https://linux.do/)
 
 <p align="center">
-  <img src="doc/assets/demo.gif" alt="Vela 演示：欢迎页像素星河与工作区 Diff 审批" width="840" />
+  <img src="doc/assets/demo.gif" alt="Vela 演示：Pro（Manager）让 Flash（Worker）复现并修复用券后免邮失效的问题，再核对门槛上下的运费和 5 项测试结果" width="840" title="模型回复由本地脚本模拟，委派、改文件与跑测试均由 Vela 真实执行（见 scripts/demo.tape）。" />
 </p>
 
 ---
@@ -17,6 +17,7 @@
 ## Vela 有什么不一样
 
 * **Vela 不是工具**：`Vela` 是一位可靠的搭档，而不是只会听话办事的工具。 `Vela` 的核心理念就是赋予 LLM 更多的人味，让 LLM 驱动 Agent 像一位可靠的伙伴一样与你协同工作，它认真负责有耐心，这使得 `Vela` 不追求极致的 Token 效率，而是更高质量更负责任的交付。
+* **Manager 与 Worker**：你可以让一个能力强、价格也高些的模型做 Manager，和你讨论方案、把关最后的结果，读代码、改文件、跑测试这些活儿则交给便宜些的 Worker。这样一来，账单和交付质量之间就有了更多取舍的余地。哪怕是同一个模型自己指挥自己，两个角色的上下文也是分开的，提示词也分别做了优化。Worker 读了再多代码、跑了再多测试，Manager 也不容易忘了你一开始提的要求。
 * **简约的架构**：`Vela` 的架构十分简洁且合理，理解起来几乎没有任何门槛，同时也很容易拓展，你可以让 `Vela` 为自己新增各种功能，打造独属于你的 `Vela`。
 * **交互体验**：`Vela` 追求自然的交互体验，让信息流自然的占据你的注意力，`Vela` 没有刻意的创新，你在其它工具上的经验不需要成本即可迁移到 `Vela`；`Vela` 不会隐藏 LLM 工作的轨迹，LLM 的所有工作过程你都一览无余。
 * **审美风格**：无论是内在还是外在，`Vela` 每一处都在追求一种克制、有质感的审美效果，每一处 UI 和动画效果都经过精心打磨，令人赏心悦目。
@@ -74,7 +75,7 @@ cd Vela
 ### 第一次使用
 
 1. 启动 `vela`，在欢迎页输入 `/provider` 添加供应商账号（连本地 LM Studio、vLLM、llama.cpp 默认无需密钥）。
-2. 输入 `/model`，找到模型后按 `Space`，再按 `Enter` 将它设为主模型。按 `→` 可调整思考强度，按 `Esc` 关闭列表。
+2. 输入 `/model`，找到模型后按 `Space` 打开角色菜单，选择“设为 Manager”，再按 `Enter` 或 `→` 生效。也可顺手把另一个模型（或同一个模型）设为 Worker 来开启委派；选“取消 Worker”即可关闭。按 `→` 可调整思考强度，按 `Esc` 关闭列表。
 3. 按 `Shift+Tab` 或输入 `/policy` 选择权限模式（默认 `workspace auto`）。
 
 ### 常用启动方式
@@ -111,7 +112,7 @@ vela --check-config   # 校验配置文件语法与跨字段约束
 
 | 命令 | 别名 | 说明 |
 |---|---|---|
-| `/model` | `/m` | 切换模型、调整思考强度或打开模型管理 |
+| `/model` | `/m` | 设置 Manager / Worker 角色、切换模型、调整思考强度或打开模型管理 |
 | `/provider` | — | 添加、测试连通性或移除供应商，同步模型预设目录 |
 | `/policy` | — | 切换权限模式（`interactive` / `workspace auto` / `full auto`） |
 | `/session` | `/s` | 浏览并切换当前工作区的历史会话 |
@@ -130,9 +131,9 @@ vela --check-config   # 校验配置文件语法与跨字段约束
 
 运行 `vela --show-paths` 可以看到当前系统的实际配置路径（Linux 默认在 `~/.config/vela/`，Windows 在 `%APPDATA%\vela\`）。
 
-* **`core.toml`**：默认模型、全局权限模式、自定义 Profile、工具超时与搜索配置。
+* **`core.toml`**：默认模型、Manager 与 Worker（`[hybrid]`）、全局权限模式、自定义 Profile、工具超时与搜索配置。
 * **`providers.toml`**：已启用供应商、密钥（推荐通过 `api_key_env` 引用环境变量）与模型列表。
-* **`presets.toml` / `state.toml`**：候选模板覆盖，以及界面自动保存的模型与思考强度选择。
+* **`presets.toml` / `state.toml`**：候选模板覆盖，以及界面自动保存的模型、Worker 与思考强度选择。
 * **`tui.toml`**：帧率、阅读列宽（默认 88 列）、语言、动效与自定义快捷键。
 
 <details>
