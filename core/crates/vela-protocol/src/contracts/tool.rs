@@ -14,7 +14,7 @@ use crate::domain::tool::{
     ToolResult, ToolRiskLevel, ToolSchema,
 };
 
-pub use summary::{shell_command, summarize_tool_arguments};
+pub use summary::{delegation_task, shell_command, summarize_tool_arguments};
 
 /// Stable name of the built-in public web search function.
 pub const WEB_SEARCH: &str = "web_search";
@@ -47,6 +47,9 @@ pub fn is_delegate_tool(name: &str) -> bool {
 
 /// Placeholder values models sometimes pass for `worker.resume` that mean "no resume".
 const WORKER_RESUME_PLACEHOLDERS: [&str; 3] = ["none", "initial", "null"];
+
+/// Maximum characters kept in a non-delegated `ToolFinished.output_summary`.
+const OUTPUT_SUMMARY_CHARS: usize = 240;
 
 /// Returns `true` when a `worker` `resume` string is a placeholder meaning "start a fresh worker".
 ///
@@ -304,6 +307,12 @@ pub struct ToolStarted {
     pub args_summary: String,
     /// Full submitted command for a validated built-in shell call.
     pub command: Option<String>,
+    /// Full task text for a delegation call (`worker` or `delegate_task`).
+    ///
+    /// Distinct from the single-line `args_summary` and symmetric with `command`
+    /// for validated built-in shell calls; preserves the original text verbatim,
+    /// including line breaks.
+    pub task: Option<String>,
 }
 
 impl Event for ToolStarted {}
@@ -319,7 +328,9 @@ pub struct ToolFinished {
     pub success: bool,
     /// Typed operation report for a workspace call.
     pub report: Option<std::sync::Arc<crate::FilesystemReport>>,
-    /// Truncated output summary.
+    /// Output summary for live observability. Delegation tools (`worker`,
+    /// `delegate_task`) keep their child report verbatim; other tools are
+    /// truncated to a bounded preview.
     pub output_summary: String,
     /// Tier 1 error code when `success == false`.
     pub error_code: Option<ModelErrorCode>,
@@ -342,7 +353,8 @@ impl ToolFinished {
         event
     }
 
-    /// Builds a bounded live summary without truncating the persisted tool result.
+    /// Builds a live summary without truncating the persisted tool result. Delegation
+    /// tools keep their full child report; other tools get a bounded preview.
     #[must_use]
     pub fn from_outcome(call_id: &ToolCallId, tool_name: &str, outcome: &ToolOutcome) -> Self {
         let (text, error_code) = match outcome {
@@ -351,8 +363,11 @@ impl ToolFinished {
         };
         let advisory = outcome.advisory();
         let output_summary = summary::filesystem_result(tool_name, outcome).unwrap_or_else(|| {
+            if is_delegate_tool(tool_name) {
+                return text.clone();
+            }
             let mut chars = text.chars();
-            let mut summary: String = chars.by_ref().take(240).collect();
+            let mut summary: String = chars.by_ref().take(OUTPUT_SUMMARY_CHARS).collect();
             if chars.next().is_some() {
                 summary.push_str("...");
             }

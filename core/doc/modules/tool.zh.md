@@ -174,7 +174,7 @@ ToolInvokeReply
 
 | 事件名称 | 核心字段 | 触发时机与语义 |
 |---|---|---|
-| **`ToolStarted`** | `tool_call_id: ToolCallId`, `tool_name: String`, `risk_level: ToolRiskLevel`, `args_summary: String`, `command: Option<String>` | 入口校验通过、即将进入执行阶段时广播（`args_summary` 为脱敏截断摘要；`command` 仅在通过校验的内置 `shell` 调用上携带完整命令） |
+| **`ToolStarted`** | `tool_call_id: ToolCallId`, `tool_name: String`, `risk_level: ToolRiskLevel`, `args_summary: String`, `command: Option<String>`, `task: Option<String>` | 入口校验通过、即将进入执行阶段时广播（`args_summary` 为脱敏截断摘要；`command` 仅在通过校验的内置 `shell` 调用上携带完整命令；`task` 仅在委派调用（`worker` / `delegate_task`）上携带完整任务原文） |
 | **`ToolFinished`** | `tool_call_id`、`tool_name`、`success`、`output_summary`、`report`、`error_code` | 工作区结果由 Orchestrator 完成授权复核后发布，包含预检失败。普通工具由 Tool 发布。工具执行耗时计入运行指标。TUI 根据实时事件在本地计时。 |
 | **`ToolRegistryChanged`** | `reason`, `added`, `removed`, `updated` | 动态工具注册、注销或 `web_search` 后端状态变更时广播，通知 `Context` 与 `Policy` 刷新工具目录 |
 | **`ToolException`** | `tool_call_id`, `tool_name`, `reason` | 工具执行出现长时卡顿看门狗告警（如 `shell` 超过 90s 无输出）等异常提示时广播 |

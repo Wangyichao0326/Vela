@@ -366,6 +366,7 @@ fn file_card(name: &str, report: vela_protocol::FilesystemReport) -> Result<Time
         risk_level: ToolRiskLevel::Mutating,
         args_summary: String::new(),
         command: None,
+        task: None,
         detail_output: None,
         status: ToolCardStatus::Finished {
             success: true,
@@ -374,6 +375,7 @@ fn file_card(name: &str, report: vela_protocol::FilesystemReport) -> Result<Time
             output_summary: String::new(),
             error_code: None,
             advisory: None,
+            child: None,
         },
         collapsed: false,
     })

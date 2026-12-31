@@ -299,6 +299,8 @@ pub(crate) struct ToolStartedPayload {
     pub(crate) args_summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) task: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

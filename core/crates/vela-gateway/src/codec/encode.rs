@@ -125,6 +125,7 @@ fn encode_event_kind(kind: &GatewayEventKind) -> (&'static str, serde_json::Valu
                 risk_level: e.risk_level,
                 args_summary: e.args_summary.clone(),
                 command: e.command.clone(),
+                task: e.task.clone(),
             }),
         ),
         GatewayEventKind::ToolFinished(e) => (

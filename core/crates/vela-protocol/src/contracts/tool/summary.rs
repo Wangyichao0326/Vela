@@ -88,6 +88,19 @@ pub fn shell_command<'a>(tool_name: &str, args: &'a JsonValue) -> Option<&'a str
     }
 }
 
+/// Returns the full submitted task for a delegation call (`worker` or `delegate_task`).
+///
+/// Preserves the original text verbatim, including line breaks and visible whitespace,
+/// and returns `None` when the task is missing or blank.
+#[must_use]
+pub fn delegation_task<'a>(tool_name: &str, args: &'a JsonValue) -> Option<&'a str> {
+    if !super::is_delegate_tool(tool_name) {
+        return None;
+    }
+    let task = args["task"].as_str()?;
+    (!task.trim().is_empty()).then_some(task)
+}
+
 /// Extracts the arguments that identify a tool call in the timeline.
 ///
 /// Extension tools fall back to a few short, non-sensitive scalar parameters.
@@ -272,7 +285,7 @@ fn display_char(ch: char) -> char {
 mod tests {
     use serde_json::json;
 
-    use super::{search_preview, summarize_tool_arguments};
+    use super::{delegation_task, search_preview, summarize_tool_arguments};
 
     #[test]
     fn search_previews_are_bounded_and_single_line() {
@@ -285,6 +298,34 @@ mod tests {
             Some(format!("“{}…”", "文".repeat(64)))
         );
         assert_eq!(search_preview(&json!({"id": "PRIVATE"})), None);
+    }
+
+    #[test]
+    fn delegation_task_preserves_full_multiline_text() {
+        let task = "first line\nsecond line\n";
+        let args = json!({"task": task, "mode": "write"});
+        for name in ["worker", "delegate_task"] {
+            assert_eq!(delegation_task(name, &args), Some(task), "{name}");
+        }
+        let nested = json!({"task": "\n  indented\n\nlast"});
+        assert_eq!(
+            delegation_task("worker", &nested),
+            Some("\n  indented\n\nlast")
+        );
+    }
+
+    #[test]
+    fn delegation_task_rejects_non_delegates_and_blank_tasks() {
+        let args = json!({"task": "multi\nline"});
+        for name in ["shell", "files", "edit", "discover_tools"] {
+            assert_eq!(delegation_task(name, &args), None, "{name}");
+        }
+        assert_eq!(delegation_task("worker", &json!({})), None);
+        assert_eq!(
+            delegation_task("worker", &json!({"task": "   \n\t "})),
+            None
+        );
+        assert_eq!(delegation_task("delegate_task", &json!({"task": 7})), None);
     }
 
     #[test]

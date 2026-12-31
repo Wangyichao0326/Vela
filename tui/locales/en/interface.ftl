@@ -320,6 +320,23 @@ timeline-running = running
 timeline-delegate-waiting = waiting to start
 timeline-delegate-step = step { $step } · { $phase }
 timeline-delegate-writing = writing
+
+timeline-worker-repeat = { $label } ×{ $count }
+timeline-worker-task = Task
+timeline-worker-group-summary = Workers  { $finished }/{ $total } finished
+timeline-worker-step = step { $step }
+timeline-worker-tools = { $count } tools
+timeline-worker-tokens = { $tokens } tok
+timeline-worker-active-more = +{ $count } active
+timeline-worker-failed = worker failed
+timeline-worker-op-read = read
+timeline-worker-op-search = search
+timeline-worker-op-list = list
+timeline-worker-op-context = context
+timeline-worker-op-edit = edit
+timeline-worker-op-workspace = workspace
+timeline-worker-op-page = page
+
 timeline-tool-cancelled = cancelled
 
 timeline-tool-done = Done

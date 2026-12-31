@@ -320,6 +320,23 @@ timeline-running = 运行中
 timeline-delegate-waiting = 等待启动
 timeline-delegate-step = 第 { $step } 步 · { $phase }
 timeline-delegate-writing = 生成中
+
+timeline-worker-repeat = { $label } ×{ $count }
+timeline-worker-task = 任务
+timeline-worker-group-summary = 并行任务  已结束 { $finished }/{ $total }
+timeline-worker-step = 第 { $step } 步
+timeline-worker-tools = { $count } 次工具
+timeline-worker-tokens = { $tokens } token
+timeline-worker-active-more = 另有 { $count } 个进行中
+timeline-worker-failed = 子任务失败
+timeline-worker-op-read = 读取
+timeline-worker-op-search = 搜索
+timeline-worker-op-list = 列出
+timeline-worker-op-context = 上下文
+timeline-worker-op-edit = 编辑
+timeline-worker-op-workspace = 工作区
+timeline-worker-op-page = 分页
+
 timeline-tool-cancelled = 已取消
 
 timeline-tool-done = 已完成

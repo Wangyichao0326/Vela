@@ -9,6 +9,7 @@ mod diff;
 mod filesystem;
 mod tool;
 mod web;
+mod worker;
 
 use crate::ui::widgets::selection::RenderedLine;
 
@@ -35,6 +36,22 @@ pub(super) use tool::has_tool_disclosure;
 pub(super) const SPEAKER_GUTTER_MIN_WIDTH: u16 = 5;
 pub(super) const SPEAKER_RAIL: &str = "▌ ";
 
+/// Parallel worker summary shown before the first card of a run+step group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WorkerGroupSummary {
+    pub(super) finished: u32,
+    pub(super) total: u32,
+}
+
+/// Worker group context attached to one timeline card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct WorkerGroup {
+    /// `true` while more than one worker in the group is still in progress.
+    pub(super) compact: bool,
+    /// Present only on the first card while a multi-worker group is still active.
+    pub(super) summary: Option<WorkerGroupSummary>,
+}
+
 /// Shared rendering parameters for timeline blocks.
 #[derive(Clone, Copy)]
 pub(super) struct CardRenderCtx<'a> {
@@ -44,6 +61,8 @@ pub(super) struct CardRenderCtx<'a> {
     pub(super) language: UiLanguage,
     pub(super) palette: &'a ThemePalette,
     pub(super) has_gutter: bool,
+    /// Parallel worker group context for this card, if any.
+    pub(super) worker_group: WorkerGroup,
 }
 
 /// Renders an archived [`TimelineItem`] into wrapped lines followed by one breathing blank line.
@@ -68,7 +87,13 @@ pub(super) fn render_item_lines(
         TimelineItem::WebSearch {
             calls, collapsed, ..
         } => web::render(calls, Some(*collapsed), ctx),
-        TimelineItem::ToolCallCard { .. } => render_tool_card_item(item, ctx),
+        TimelineItem::ToolCallCard { .. } => {
+            let mut rows = render_tool_card_item(item, ctx);
+            if let Some(summary) = ctx.worker_group.summary {
+                rows.insert(0, worker::summary_line(summary, ctx));
+            }
+            rows
+        }
         TimelineItem::ShellCard { card, .. } => {
             render_shell_card(card, ctx.width, ctx.shell_limit, ctx.language, ctx.palette)
         }
@@ -287,6 +312,7 @@ mod tests {
             risk_level: vela_protocol::ToolRiskLevel::Destructive,
             args_summary: "cargo build".to_owned(),
             command: None,
+            task: None,
             detail_output: None,
             status: ToolCardStatus::Running {
                 started_at: Some(start),
@@ -302,6 +328,7 @@ mod tests {
             language: UiLanguage::English,
             palette: &palette,
             has_gutter: true,
+            worker_group: WorkerGroup::default(),
         };
         let header = |item: &TimelineItem| render_tool_card_item(item, ctx)[0].to_string();
         assert!(header(&item).ends_with("running · 1.2s"));
@@ -329,6 +356,7 @@ mod tests {
             risk_level: vela_protocol::ToolRiskLevel::ReadOnly,
             args_summary: "inspect".to_owned(),
             command: None,
+            task: None,
             detail_output: Some("ok\x1b[2J\r\nnext".to_owned()),
             status: ToolCardStatus::Finished {
                 success: true,
@@ -337,6 +365,7 @@ mod tests {
                 output_summary: String::new(),
                 error_code: None,
                 advisory: None,
+                child: None,
             },
             collapsed: false,
         };
@@ -347,6 +376,7 @@ mod tests {
             language: UiLanguage::English,
             palette: &palette,
             has_gutter: true,
+            worker_group: WorkerGroup::default(),
         };
         let lines = render_tool_card_item(&item, ctx);
         assert_eq!(lines.len(), 3);
@@ -400,6 +430,7 @@ mod tests {
             language: UiLanguage::English,
             palette: &palette,
             has_gutter: true,
+            worker_group: WorkerGroup::default(),
         };
         let mut assistant_lines = render_assistant_turn("line 1\n\nline 2", &[], false, ctx);
         decorate_assistant_start(&mut assistant_lines, ctx);

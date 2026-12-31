@@ -2,13 +2,15 @@
 
 use std::time::Instant;
 
-use vela_protocol::contracts::tool::{ToolException, ToolFinished, ToolStarted};
-use vela_protocol::{RunId, SessionId, StepIndex, TraceContext};
+use vela_protocol::contracts::tool::{ToolException, ToolFinished, ToolStarted, is_delegate_tool};
+use vela_protocol::{ModelErrorCode, RunId, SessionId, StepIndex, TraceContext};
 
 use crate::contracts::TimelineItemId;
 use crate::state::local_exec::plain_shell_output;
 use crate::state::store::sessions::{shows_tool_call, starts_collapsed};
-use crate::state::store::{AgentPhase, AppStore, SessionActivity, TimelineItem, ToolCardStatus};
+use crate::state::store::{
+    AgentPhase, AppStore, ChildOutcome, SessionActivity, TimelineItem, ToolCardStatus,
+};
 
 use super::stream::flush_stream_to_timeline;
 
@@ -56,6 +58,7 @@ pub(super) fn on_tool_started(
         risk_level: ev.risk_level,
         args_summary: ev.args_summary,
         command: ev.command.map(Into::into),
+        task: ev.task.map(Into::into),
         detail_output: None,
         status: ToolCardStatus::Running {
             started_at: Some(now),
@@ -88,7 +91,7 @@ pub(super) fn on_tool_finished(
             collapsed,
             ..
         } = item
-            && let ToolCardStatus::Running { started_at, .. } = status
+            && let ToolCardStatus::Running { started_at, child } = status
             && tool_call_id == &ev.tool_call_id
             && trace.run_id.as_ref().is_none_or(|id| id == run_id)
             && trace.step_index.is_none_or(|idx| idx == *step_index)
@@ -107,6 +110,19 @@ pub(super) fn on_tool_finished(
             if ev.report.is_some() {
                 *collapsed = starts_collapsed(ev.report.as_deref());
             }
+            let mut child = child.take();
+            if let Some(progress) = child.as_mut()
+                && is_delegate_tool(&ev.tool_name)
+            {
+                let outcome = if ev.success {
+                    ChildOutcome::Completed
+                } else if ev.error_code == Some(ModelErrorCode::ToolCancelled) {
+                    ChildOutcome::Cancelled
+                } else {
+                    ChildOutcome::Failed
+                };
+                progress.settle(outcome, now);
+            }
             *status = ToolCardStatus::Finished {
                 success: ev.success,
                 duration: started_at.map(|start| now.saturating_duration_since(start)),
@@ -114,6 +130,7 @@ pub(super) fn on_tool_finished(
                 output_summary,
                 error_code: ev.error_code,
                 advisory: ev.advisory,
+                child,
             };
             return;
         }
@@ -196,6 +213,7 @@ pub(in crate::state::handler::core) fn workspace_card(
         ),
         tool_name: ev.tool_name,
         command: None,
+        task: None,
         detail_output: (!pending).then(|| ev.output_summary.clone()),
         status: if pending {
             ToolCardStatus::Running {
@@ -210,6 +228,7 @@ pub(in crate::state::handler::core) fn workspace_card(
                 output_summary: ev.output_summary,
                 error_code: ev.error_code,
                 advisory: ev.advisory,
+                child: None,
             }
         },
         collapsed,

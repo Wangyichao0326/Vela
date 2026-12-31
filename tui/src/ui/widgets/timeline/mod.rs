@@ -2,7 +2,7 @@
 
 mod cards;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::contracts::selection::{BlockId, TextBlock, TextMap, TextRow};
@@ -17,11 +17,13 @@ use crate::contracts::{HitTarget, RectArea, ScrollExtents};
 use crate::state::store::{AppStore, ConfigSlice, SessionState, TimelineItem, ToolCardStatus};
 use crate::ui::runtime::{ItemFingerprint, RenderCache};
 use crate::ui::theme::ThemePalette;
+use vela_protocol::StepIndex;
+use vela_protocol::contracts::tool::is_delegate_tool;
 
 use super::{paint_line, rect_to_area};
 use cards::{
-    CardRenderCtx, SPEAKER_GUTTER_MIN_WIDTH, assistant_label, has_tool_disclosure,
-    item_gutter_label, render_item_lines, render_live_stream,
+    CardRenderCtx, SPEAKER_GUTTER_MIN_WIDTH, WorkerGroup, WorkerGroupSummary, assistant_label,
+    has_tool_disclosure, item_gutter_label, render_item_lines, render_live_stream,
 };
 
 /// Per-frame layout metadata for one archived block (never owns rendered lines).
@@ -31,6 +33,7 @@ struct BlockMeta<'a> {
     line_count: usize,
     show_assistant_label: bool,
     allow_relative: bool,
+    worker_group: WorkerGroup,
 }
 
 /// Computes the horizontal reading column rectangle inside `area` for timeline prose.
@@ -107,12 +110,20 @@ impl Viewport {
             meta.item.report(),
             Some(vela_protocol::FilesystemReport::Edit { .. })
         );
-        if meta.item.command().is_some() || meta.item.report().is_some() {
-            let header = if meta.show_assistant_label && !has_gutter {
-                2
-            } else {
-                0
-            };
+        if meta.item.command().is_some()
+            || meta.item.report().is_some()
+            || matches!(
+                meta.item,
+                TimelineItem::ToolCallCard { status, .. } if status.child().is_some()
+            )
+        {
+            let summary_offset = usize::from(meta.worker_group.summary.is_some());
+            let header = summary_offset
+                + if meta.show_assistant_label && !has_gutter {
+                    2
+                } else {
+                    0
+                };
             let from = span.from.max(header);
             let to = span.to.min(meta.line_count.saturating_sub(1));
             return (from < to
@@ -303,6 +314,7 @@ pub(crate) fn render_timeline(
         language,
         palette,
         has_gutter,
+        worker_group: WorkerGroup::default(),
     };
     cache.begin_frame(width);
     // Metadata pass: validates cache entries and records line counts only, so off-screen
@@ -474,18 +486,98 @@ fn resolved_lines<'c>(
 ) -> &'c [RenderedLine] {
     let item = meta.item;
     if let TimelineItem::ToolCallCard {
-        status: ToolCardStatus::Running {
-            started_at: Some(_),
-            ..
-        },
+        status: ToolCardStatus::Running { started_at, child },
         ..
     } = item
     {
-        cache.tool_refresh_at = Some(ctx.now + Duration::from_millis(100));
+        if let Some(progress) = child.as_deref() {
+            if progress.is_running() {
+                cache.tool_refresh_at = Some(ctx.now + Duration::from_secs(1));
+            }
+        } else if started_at.is_some() {
+            cache.tool_refresh_at = Some(ctx.now + Duration::from_millis(100));
+        }
     }
+    let ctx = CardRenderCtx {
+        worker_group: meta.worker_group,
+        ..ctx
+    };
     cache.lines(item.id(), width, meta.fingerprint, || {
         render_item_lines(item, ctx, meta.show_assistant_label)
     })
+}
+
+/// Execution status of one worker card for group summaries.
+#[derive(Debug, Clone, Copy, Default)]
+struct WorkerGroupStats {
+    total: u32,
+    finished: u32,
+}
+
+/// Counts all known worker delegations per parent run and step in one pass.
+fn worker_groups(
+    ws: &SessionState,
+) -> HashMap<(&vela_protocol::RunId, StepIndex), WorkerGroupStats> {
+    let mut groups: HashMap<_, WorkerGroupStats> = HashMap::new();
+    for item in ws.timeline.iter() {
+        let TimelineItem::ToolCallCard {
+            run_id,
+            step_index,
+            tool_name,
+            status,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        if !is_delegate_tool(tool_name) {
+            continue;
+        }
+        let entry = groups.entry((run_id, *step_index)).or_default();
+        entry.total = entry.total.saturating_add(1);
+        let finished = status.child().map_or_else(
+            || matches!(status, ToolCardStatus::Finished { .. }),
+            |c| !c.is_running(),
+        );
+        if finished {
+            entry.finished = entry.finished.saturating_add(1);
+        }
+    }
+    groups
+}
+
+/// Builds one card's group context; the summary is attached to the first card only.
+fn worker_group_for<'a>(
+    item: &'a TimelineItem,
+    groups: &HashMap<(&'a vela_protocol::RunId, StepIndex), WorkerGroupStats>,
+    seen: &mut HashSet<(&'a vela_protocol::RunId, StepIndex)>,
+) -> WorkerGroup {
+    let TimelineItem::ToolCallCard {
+        run_id,
+        step_index,
+        tool_name,
+        ..
+    } = item
+    else {
+        return WorkerGroup::default();
+    };
+    if !is_delegate_tool(tool_name) {
+        return WorkerGroup::default();
+    }
+    let stats = groups
+        .get(&(run_id, *step_index))
+        .copied()
+        .unwrap_or_default();
+    let first = seen.insert((run_id, *step_index));
+    let unfinished = stats.total.saturating_sub(stats.finished);
+    let summary = (first && stats.total >= 2 && unfinished > 0).then_some(WorkerGroupSummary {
+        finished: stats.finished,
+        total: stats.total,
+    });
+    WorkerGroup {
+        compact: unfinished > 1,
+        summary,
+    }
 }
 
 /// Collects per-block layout metadata (line counts only) for archived items.
@@ -500,6 +592,8 @@ fn layout_archived_blocks<'a>(
     let mut metas = Vec::with_capacity(ws.timeline.len());
     let mut runs_with_output = HashSet::new();
     let mut multi_root = HashSet::new();
+    let worker_groups = worker_groups(ws);
+    let mut seen_worker_groups = HashSet::new();
     for item in ws.timeline.iter() {
         let run = match item {
             TimelineItem::AssistantTurn { run_id, .. }
@@ -521,6 +615,14 @@ fn layout_archived_blocks<'a>(
         let run_without_output = run.filter(|run_id| !runs_with_output.contains(run_id));
         let show_assistant_label =
             run_without_output.is_some() || matches!(item, TimelineItem::AssistantTurn { .. });
+        let worker_group = worker_group_for(item, &worker_groups, &mut seen_worker_groups);
+        let item_ctx = CardRenderCtx {
+            worker_group,
+            ..ctx
+        };
+        let summary_key = worker_group
+            .summary
+            .map(|summary| (summary.finished, summary.total));
         let fingerprint = ItemFingerprint::compute(
             item,
             ui_cfg.reading_alignment,
@@ -528,9 +630,10 @@ fn layout_archived_blocks<'a>(
             ctx.has_gutter,
             ctx.now,
         )
-        .with_assistant_label(show_assistant_label);
+        .with_assistant_label(show_assistant_label)
+        .with_worker_group(worker_group.compact, summary_key);
         let line_count = cache.line_count(item.id(), width, fingerprint, || {
-            render_item_lines(item, ctx, show_assistant_label)
+            render_item_lines(item, item_ctx, show_assistant_label)
         });
         // The trailing blank line alone does not count as output.
         if let Some(run_id) = run_without_output.filter(|_| line_count > 1) {
@@ -542,6 +645,7 @@ fn layout_archived_blocks<'a>(
             line_count,
             show_assistant_label,
             allow_relative: run.is_none_or(|id| !multi_root.contains(id)),
+            worker_group,
         });
     }
     let stream_starts_run = ws

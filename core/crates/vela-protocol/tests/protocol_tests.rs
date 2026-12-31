@@ -4,11 +4,12 @@ use std::error::Error;
 
 use vela_protocol::contracts::config::ConfigUpdated;
 use vela_protocol::contracts::model::{ModelStreamReset, ModelTextDelta};
+use vela_protocol::contracts::tool::{DELEGATE_TASK, ToolFinished, WORKER_TOOL};
 use vela_protocol::{
     ContentPart, ConversationMessage, Event, EventDeliveryClass, MessageRole, ModelErrorCode,
     ModelFacingError, PolicyMode, ProfileId, RunId, SecretString, SessionId, StepIndex, StepRecord,
     StepStatus, StepValidationError, TokenUsage, ToolArguments, ToolCall, ToolCallId, ToolFilter,
-    ToolResult, TraceContext,
+    ToolOutcome, ToolResult, TraceContext,
 };
 
 #[test]
@@ -186,6 +187,36 @@ fn token_usage_accumulate_and_event_delivery_classes() {
         changed_sections: Vec::new(),
     };
     assert_eq!(cfg.delivery_class(), EventDeliveryClass::CriticalState);
+}
+
+#[test]
+fn delegate_output_summary_keeps_the_full_child_report() -> Result<(), Box<dyn Error>> {
+    let call_id = ToolCallId::new("call-1")?;
+    let report = "r".repeat(300);
+    let outcome = ToolOutcome::Success {
+        report: None,
+        content: report.clone(),
+        metadata: None,
+    };
+    for name in [WORKER_TOOL, DELEGATE_TASK] {
+        let finished = ToolFinished::from_outcome(&call_id, name, &outcome);
+        assert_eq!(finished.output_summary, report, "{name}");
+        assert!(!finished.output_summary.ends_with("..."), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_output_summary_stays_bounded() -> Result<(), Box<dyn Error>> {
+    let call_id = ToolCallId::new("call-2")?;
+    let outcome = ToolOutcome::Success {
+        report: None,
+        content: "x".repeat(300),
+        metadata: None,
+    };
+    let finished = ToolFinished::from_outcome(&call_id, "shell", &outcome);
+    assert_eq!(finished.output_summary, format!("{}...", "x".repeat(240)));
+    Ok(())
 }
 
 #[test]

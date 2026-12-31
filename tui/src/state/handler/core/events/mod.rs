@@ -56,7 +56,7 @@ pub(in crate::state::handler) fn handle_core_event(
             ws.record_child_model_request(evt.trace.parent_run_id.as_ref(), e);
             return false;
         }
-        return update_child_progress(ws, &evt.trace, evt.kind);
+        return update_child_progress(ws, &evt.trace, evt.kind, now);
     }
 
     match evt.kind {
@@ -204,7 +204,7 @@ fn on_run_terminal(
         return;
     };
     if is_child_event(trace, session_id) {
-        on_child_run_terminal(store, session_id, run_id, now);
+        on_child_run_terminal(store, session_id, run_id, &outcome, now);
         return;
     }
     let Some(ws) = store.sessions.session_states.get_mut(session_id) else {

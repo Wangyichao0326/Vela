@@ -174,7 +174,7 @@ Broadcast non-blockingly via `Bus` for real-time UI push by `Gateway` and side-c
 
 | Event Name | Core Fields | Trigger Timing and Semantics |
 |---|---|---|
-| **`ToolStarted`** | `tool_call_id: ToolCallId`, `tool_name: String`, `risk_level: ToolRiskLevel`, `args_summary: String`, `command: Option<String>` | Broadcast after entry validation passes and just before entering execution (`args_summary` is a redacted truncated summary; `command` carries the full command only on validated built-in `shell` calls) |
+| **`ToolStarted`** | `tool_call_id: ToolCallId`, `tool_name: String`, `risk_level: ToolRiskLevel`, `args_summary: String`, `command: Option<String>`, `task: Option<String>` | Broadcast after entry validation passes and just before entering execution (`args_summary` is a redacted truncated summary; `command` carries the full command only on validated built-in `shell` calls; `task` carries the full verbatim task text on delegation calls (`worker` / `delegate_task`)) |
 | **`ToolFinished`** | `tool_call_id`, `tool_name`, `success`, `output_summary`, `report`, `error_code` | Workspace results are published by `Orchestrator` after authorization review, including preflight failures. Normal tools are published by `Tool`. Tool execution duration is recorded in run metrics. TUI times locally from live events. |
 | **`ToolRegistryChanged`** | `reason`, `added`, `removed`, `updated` | Broadcast on dynamic tool registration, unregistration, or `web_search` backend status changes, notifying `Context` and `Policy` to refresh tool catalogs |
 | **`ToolException`** | `tool_call_id`, `tool_name`, `reason` | Broadcast on abnormal execution alerts such as long-hang watchdog warnings (e.g., `shell` producing no output for > 90s) |

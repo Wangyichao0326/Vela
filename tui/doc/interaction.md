@@ -143,6 +143,14 @@ Up to three recent items are shown by default; once the step finishes, clicking 
 * Uses the same borderless style with a dedicated terminal color bar, collapsing by default to a concise summary (command, exit code, duration, and head/tail output preview);
 * Full output can be inspected in the preview overlay above the input area via mouse or keyboard, and an output summary can be inserted into the next prompt as context via shortcut. See [Inline Shell](./inline_shell.md).
 
+### 4.5 Worker Delegation Cards
+
+* `delegate_task` and `worker` cards reuse the normal tool header and expand/collapse interaction. They stay collapsed to one compact line by default, during the first 3 seconds of a run, and whenever multiple workers share the same parent run and step.
+* A single worker running for at least 3 seconds reveals a restrained preview under a faint vertical bar: up to two recent completed tool/web-search activities with static `✓`/`×` marks, a current line such as `› search · 3s` or `› thinking · 4s`, and a footer with step, tool-call count, and settled tokens when available. While the body is visible the header drops duplicate phase text and keeps the status dot, task, total duration, and disclosure. Long activity rows truncate instead of growing the card on narrow screens.
+* Clicking the card or using the existing timeline toggle expands the full recent activity history and the parent output result; collapsing explicitly suppresses the automatic preview. Manual expansion survives successful completion; otherwise a completed worker returns to its single-line card.
+* A failed worker keeps a short safe error code or localized hint plus the most recent failed tool name while collapsed. Raw parent `output_summary` is only shown after expanding, like ordinary tool details. Cancelled workers are labelled distinctly from failures.
+* Parallel workers remain compact without a separate dashboard. When two or more worker cards share a parent run and step and at least one is still active, a faint group heading (`Workers  1/2 finished` / `并行任务  已结束 1/2`) precedes the first card; failed or cancelled workers count as finished rather than successful, and the heading disappears once all finish. A lone survivor resumes automatic preview. Worker previews refresh once per second while ordinary tool timers keep their faster live cadence. See `tui/src/ui/widgets/timeline/cards/worker.rs`.
+
 ---
 
 ## 5. Overlay System, Instant Completion, and Human Approval Takeover

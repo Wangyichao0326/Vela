@@ -10,7 +10,7 @@ use vela_protocol::contracts::session::{
     LoadView, SessionCreate, SessionLoad, SessionLoadResult, SessionMeta,
 };
 use vela_protocol::contracts::tool::{
-    ToolFinished, ToolStarted, WorkerMode, summarize_tool_arguments,
+    ToolFinished, ToolStarted, WorkerMode, delegation_task, summarize_tool_arguments,
 };
 use vela_protocol::{
     BusError, CancelReason, CancellationToken, ConversationMessage, Envelope, MessageId,
@@ -95,9 +95,12 @@ fn publish_started(
     risk_level: ToolRiskLevel,
 ) {
     let call = &exec.assistant_msg.tool_calls[slot];
-    let args_summary = match &call.arguments {
-        ToolArguments::Valid(args) => summarize_tool_arguments(&call.name, args),
-        ToolArguments::Malformed { .. } => String::new(),
+    let (args_summary, task) = match &call.arguments {
+        ToolArguments::Valid(args) => (
+            summarize_tool_arguments(&call.name, args),
+            delegation_task(&call.name, args).map(str::to_owned),
+        ),
+        ToolArguments::Malformed { .. } => (String::new(), None),
     };
     bus.publish_event(&Envelope::new(
         trace.clone(),
@@ -107,6 +110,7 @@ fn publish_started(
             risk_level,
             args_summary,
             command: None,
+            task,
         },
     ));
 }

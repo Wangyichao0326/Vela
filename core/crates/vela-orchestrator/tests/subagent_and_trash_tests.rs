@@ -649,7 +649,7 @@ fn mixed_ordinary_and_parallel_subagent_batch_preserves_order_and_blocks_nesting
         ToolCall {
             id: tcid("c-sub-1"),
             name: "delegate_task".to_owned(),
-            arguments: ToolArguments::Valid(json!({"task": "inspect module A"})),
+            arguments: ToolArguments::Valid(json!({"task": "inspect module A\ncheck details"})),
         },
         ToolCall {
             id: tcid("c-sub-bad"),
@@ -750,7 +750,17 @@ fn mixed_ordinary_and_parallel_subagent_batch_preserves_order_and_blocks_nesting
         false
     });
     assert_eq!((started.len(), children.len(), finished.len()), (4, 3, 4));
-    assert_eq!(started[&tcid("c-sub-1")].args_summary, "inspect module A");
+    assert_eq!(started[&tcid("c-sub-1")].args_summary, "inspect module A …");
+    assert_eq!(
+        started[&tcid("c-sub-1")].task.as_deref(),
+        Some("inspect module A\ncheck details")
+    );
+    assert_eq!(
+        started
+            .get(&tcid("c-sub-bad"))
+            .and_then(|e| e.task.as_deref()),
+        None
+    );
     assert_eq!(children[&tcid("c-sub-1")], sid("child-1"));
     assert_eq!(
         finished[&tcid("c-sub-1")].output_summary,

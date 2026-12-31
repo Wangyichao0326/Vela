@@ -9,6 +9,8 @@
 mod hosted_search;
 #[path = "ui_tests/selection.rs"]
 mod selection;
+#[path = "ui_tests/worker.rs"]
+mod worker;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -1544,6 +1546,7 @@ fn markdown_cjk_wrap_streaming_unclosed_fence_and_card_hits() {
         risk_level: ToolRiskLevel::Mutating,
         args_summary: "tui/src/ui/mod.rs".to_owned(),
         command: None,
+        task: None,
         detail_output: Some("ok".to_owned()),
         status: ToolCardStatus::Finished {
             success: true,
@@ -1552,6 +1555,7 @@ fn markdown_cjk_wrap_streaming_unclosed_fence_and_card_hits() {
             output_summary: "ok".to_owned(),
             error_code: None,
             advisory: None,
+            child: None,
         },
         collapsed: true,
     });
@@ -1711,6 +1715,7 @@ fn assistant_marker_stays_on_first_block_and_labels_later_prose()
                 risk_level: ToolRiskLevel::ReadOnly,
                 args_summary: "git status".to_owned(),
                 command: None,
+                task: None,
             }),
             VelaEventKind::ToolFinished(ToolFinished {
                 tool_call_id: call_id.clone(),
@@ -1839,6 +1844,7 @@ fn live_and_reopened_tool_cards_render_summaries_and_hide_discovery()
             risk_level: ToolRiskLevel::ReadOnly,
             args_summary: "Engineering".to_owned(),
             command: None,
+            task: None,
         }),
         VelaEventKind::ToolFinished(ToolFinished {
             tool_call_id: discovery.id.clone(),
@@ -1868,6 +1874,7 @@ fn live_and_reopened_tool_cards_render_summaries_and_hide_discovery()
             risk_level: ToolRiskLevel::ReadOnly,
             args_summary: "read-only filesystem".to_owned(),
             command: None,
+            task: None,
         }),
         now,
     );
@@ -2022,6 +2029,7 @@ fn shell_tool_details_show_the_full_command_before_the_output()
             risk_level: ToolRiskLevel::Destructive,
             args_summary: format!("echo {} …", "x".repeat(70)),
             command: Some(command.clone()),
+            task: None,
         }),
         VelaEventKind::ToolFinished(ToolFinished {
             tool_call_id: call_id,
@@ -2105,6 +2113,7 @@ fn edit_diff_previews_five_rows_and_toggles_in_place() -> Result<(), Box<dyn std
             risk_level: ToolRiskLevel::Mutating,
             args_summary: "src/theme.rs".to_owned(),
             command: None,
+            task: None,
         }),
         VelaEventKind::ToolFinished(ToolFinished {
             tool_call_id: call_id,
@@ -2255,6 +2264,7 @@ fn batch_edit_opens_every_operation_instead_of_a_count_summary()
             risk_level: ToolRiskLevel::Mutating,
             args_summary: "3 ops".to_owned(),
             command: None,
+            task: None,
         }),
         VelaEventKind::ToolFinished(ToolFinished {
             tool_call_id: call_id,
@@ -3750,6 +3760,7 @@ fn centered_timeline_aligns_with_multiline_composer_cards_and_queue_pill() {
         risk_level: ToolRiskLevel::ReadOnly,
         args_summary: "tui/src/ui/mod.rs".to_owned(),
         command: None,
+        task: None,
         detail_output: None,
         status: ToolCardStatus::Finished {
             success: true,
@@ -3758,6 +3769,7 @@ fn centered_timeline_aligns_with_multiline_composer_cards_and_queue_pill() {
             output_summary: "ok".to_owned(),
             error_code: None,
             advisory: None,
+            child: None,
         },
         collapsed: true,
     });
@@ -3888,6 +3900,7 @@ fn parallel_delegations_update_only_their_own_parent_cards()
             risk_level: ToolRiskLevel::ReadOnly,
             args_summary: summary.into(),
             command: None,
+            task: None,
         })
     };
     for (id, summary) in [("a", "inspect alpha"), ("b", "inspect beta")] {
@@ -4498,6 +4511,7 @@ fn shell_advisory_renders_an_amber_notice_instead_of_a_red_error()
             risk_level: ToolRiskLevel::Destructive,
             args_summary: "cat src/lib.rs".to_owned(),
             command: Some("cat src/lib.rs".to_owned()),
+            task: None,
         }),
         VelaEventKind::ToolFinished(ToolFinished {
             tool_call_id: call_id,

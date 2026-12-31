@@ -42,12 +42,14 @@ pub(crate) use local_exec::inline_shell::{TerminalCommandMode, run_in_terminal};
 pub(crate) use local_exec::terminal_command::askpass_command;
 pub use local_exec::{InlineShellHandle, LocalExecError, LocalExecManager};
 pub use store::{
-    ActiveOverlay, ActiveRunMetrics, ActiveStreamBuffer, AgentPhase, AppStore, ChildPhase,
-    ChildProgress, CompletionItem, CompletionState, CompletionTrigger, ComposerMode, ComposerSlice,
-    ConfigSlice, ContextUsage, DetailSource, DividerNotice, FILE_INDEX_TTL, InFlightToolCall,
-    InputHistory, LARGE_PASTE_CHAR_THRESHOLD, LlmRunStats, LocalModelOverride,
-    MAX_COMPLETION_VISIBLE, NoticeLevel, PickerState, QueuedTurn, RepoStatus, RepoStatusSlice,
-    ResumeTarget, RunCompletionMetrics, SceneState, ScrollState, SelectedModel, SessionActivity,
+    ActiveOverlay, ActiveRunMetrics, ActiveStreamBuffer, AgentPhase, AppStore,
+    CHILD_ACTIVITY_LIMIT, ChildActiveTool, ChildActivity, ChildActivityDetail,
+    ChildActivityOutcome, ChildFileOperation, ChildOutcome, ChildPhase, ChildProgress,
+    CompletionItem, CompletionState, CompletionTrigger, ComposerMode, ComposerSlice, ConfigSlice,
+    ContextUsage, DetailSource, DividerNotice, FILE_INDEX_TTL, InFlightToolCall, InputHistory,
+    LARGE_PASTE_CHAR_THRESHOLD, LlmRunStats, LocalModelOverride, MAX_COMPLETION_VISIBLE,
+    NoticeLevel, PickerState, QueuedTurn, RepoStatus, RepoStatusSlice, ResumeTarget,
+    RunCompletionMetrics, SceneState, ScrollState, SelectedModel, SessionActivity,
     SessionRegistrySlice, SessionState, SessionSyncStatus, ShellCardState, ShellCardStatus,
     ShellOutputLine, ShellStreamKind, SidebarViewState, TextBuffer, TimelineItem, ToastLevel,
     ToastNotification, ToolCardStatus, TurnQueueState, UiViewSlice, ViewportSize,

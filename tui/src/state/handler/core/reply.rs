@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use vela_core::{VelaCallError, VelaCallErrorCode, VelaReply, VelaSessionSnapshot};
 use vela_protocol::contracts::session::{HistoryEntry, HistoryItem};
-use vela_protocol::contracts::tool::{ToolFinished, shell_command, summarize_tool_arguments};
+use vela_protocol::contracts::tool::{
+    ToolFinished, delegation_task, shell_command, summarize_tool_arguments,
+};
 use vela_protocol::{ContentPart, ToolArguments};
 
 use crate::contracts::TimelineItemId;
@@ -302,12 +304,13 @@ fn append_tool_cards(items: &mut Vec<TimelineItem>, step: &vela_protocol::StepRe
         } else {
             output_summary
         };
-        let (args_summary, command) = match &call.arguments {
+        let (args_summary, command, task) = match &call.arguments {
             ToolArguments::Valid(args) => (
                 summarize_tool_arguments(&call.name, args),
                 shell_command(&call.name, args).map(Into::into),
+                delegation_task(&call.name, args).map(Into::into),
             ),
-            ToolArguments::Malformed { .. } => (String::new(), None),
+            ToolArguments::Malformed { .. } => (String::new(), None, None),
         };
         items.push(TimelineItem::ToolCallCard {
             id: TimelineItemId::next(),
@@ -322,6 +325,7 @@ fn append_tool_cards(items: &mut Vec<TimelineItem>, step: &vela_protocol::StepRe
             },
             args_summary,
             command,
+            task,
             detail_output: Some(output_summary.clone()),
             status: if error_code == Some(vela_protocol::ModelErrorCode::ToolPending) {
                 ToolCardStatus::Running {
@@ -336,6 +340,7 @@ fn append_tool_cards(items: &mut Vec<TimelineItem>, step: &vela_protocol::StepRe
                     output_summary,
                     error_code,
                     advisory,
+                    child: None,
                 }
             },
             collapsed: true,

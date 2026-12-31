@@ -19,8 +19,10 @@ use crate::contracts::ActivityContext;
 pub use activity::{ActiveStreamBuffer, AgentPhase, InFlightToolCall, SessionActivity};
 pub use metrics::{ActiveRunMetrics, LlmRunStats, RunCompletionMetrics};
 pub use timeline::{
-    ChildPhase, ChildProgress, NoticeLevel, ShellCardState, ShellCardStatus, ShellOutputLine,
-    ShellStreamKind, TimelineItem, ToolCardStatus,
+    CHILD_ACTIVITY_LIMIT, ChildActiveTool, ChildActivity, ChildActivityDetail,
+    ChildActivityOutcome, ChildFileOperation, ChildOutcome, ChildPhase, ChildProgress, NoticeLevel,
+    ShellCardState, ShellCardStatus, ShellOutputLine, ShellStreamKind, TimelineItem,
+    ToolCardStatus,
 };
 
 /// Whether a named tool is shown as a call in the TUI timeline.

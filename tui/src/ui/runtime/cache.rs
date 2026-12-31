@@ -17,6 +17,8 @@ pub struct ItemFingerprint {
     language: UiLanguage,
     has_gutter: bool,
     show_assistant_label: bool,
+    worker_compact: bool,
+    worker_summary: Option<(u32, u32)>,
     item_hash: u64,
 }
 
@@ -37,6 +39,8 @@ impl ItemFingerprint {
             language,
             has_gutter,
             show_assistant_label: false,
+            worker_compact: false,
+            worker_summary: None,
             item_hash: hasher.finish(),
         }
     }
@@ -44,6 +48,17 @@ impl ItemFingerprint {
     /// Includes the per-run speaker decoration in the cached layout identity.
     pub(crate) const fn with_assistant_label(mut self, show: bool) -> Self {
         self.show_assistant_label = show;
+        self
+    }
+
+    /// Includes worker group compactness and summary counts in the cached layout identity.
+    pub(crate) const fn with_worker_group(
+        mut self,
+        compact: bool,
+        summary: Option<(u32, u32)>,
+    ) -> Self {
+        self.worker_compact = compact;
+        self.worker_summary = summary;
         self
     }
 }
@@ -116,6 +131,7 @@ fn hash_tool_card(item: &TimelineItem, now: Instant, hasher: &mut impl Hasher) {
     let TimelineItem::ToolCallCard {
         tool_name,
         args_summary,
+        task,
         detail_output,
         status,
         collapsed,
@@ -127,14 +143,27 @@ fn hash_tool_card(item: &TimelineItem, now: Instant, hasher: &mut impl Hasher) {
     3_u8.hash(hasher);
     tool_name.hash(hasher);
     args_summary.hash(hasher);
+    task.as_deref().hash(hasher);
     detail_output.as_ref().map(String::len).hash(hasher);
     collapsed.hash(hasher);
     match status {
         ToolCardStatus::Running { child, started_at } => {
-            // Invalidate only when the displayed tenth of a second changes.
-            started_at
-                .map(|start| now.saturating_duration_since(start).as_millis() / 100)
-                .hash(hasher);
+            if let Some(progress) = child.as_deref() {
+                if progress.is_running() {
+                    // Worker preview and current-phase elapsed text refresh once per second.
+                    for stamp in [progress.started_at, progress.phase_started_at]
+                        .into_iter()
+                        .flatten()
+                    {
+                        now.saturating_duration_since(stamp).as_secs().hash(hasher);
+                    }
+                }
+            } else {
+                // Ordinary tools keep their 100ms live clock.
+                started_at
+                    .map(|start| now.saturating_duration_since(start).as_millis() / 100)
+                    .hash(hasher);
+            }
             child.hash(hasher);
             0_u8.hash(hasher);
         }
@@ -145,6 +174,7 @@ fn hash_tool_card(item: &TimelineItem, now: Instant, hasher: &mut impl Hasher) {
             output_summary,
             error_code,
             advisory,
+            child,
         } => {
             1_u8.hash(hasher);
             success.hash(hasher);
@@ -153,6 +183,7 @@ fn hash_tool_card(item: &TimelineItem, now: Instant, hasher: &mut impl Hasher) {
             output_summary.hash(hasher);
             error_code.hash(hasher);
             advisory.hash(hasher);
+            child.hash(hasher);
         }
     }
 }
@@ -349,6 +380,8 @@ mod tests {
             language: UiLanguage::English,
             has_gutter: false,
             show_assistant_label: false,
+            worker_compact: false,
+            worker_summary: None,
             item_hash: tag,
         }
     }

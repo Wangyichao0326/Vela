@@ -391,6 +391,7 @@ fn edit_summary(
 
 #[cfg(test)]
 mod tests {
+    use super::super::WorkerGroup;
     use super::*;
     use crate::config::UiLanguage;
     use crate::ui::theme::ThemePalette;
@@ -405,6 +406,7 @@ mod tests {
             shell_limit: 6,
             palette: &palette,
             has_gutter: true,
+            worker_group: WorkerGroup::default(),
         };
         let change = |first_op, text: &str| FileChange {
             first_op,

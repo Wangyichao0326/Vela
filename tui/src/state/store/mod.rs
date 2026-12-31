@@ -25,11 +25,12 @@ pub use composer::{
 pub use config::{ConfigSlice, LocalModelOverride, SelectedModel};
 pub use repo::{RepoStatus, RepoStatusSlice};
 pub use sessions::{
-    ActiveRunMetrics, ActiveStreamBuffer, AgentPhase, ChildPhase, ChildProgress, ContextUsage,
-    DividerNotice, InFlightToolCall, LlmRunStats, NoticeLevel, QueuedTurn, ResumeTarget,
-    RunCompletionMetrics, SessionActivity, SessionRegistrySlice, SessionState, SessionSyncStatus,
-    ShellCardState, ShellCardStatus, ShellOutputLine, ShellStreamKind, TimelineItem,
-    ToolCardStatus, TurnQueueState,
+    ActiveRunMetrics, ActiveStreamBuffer, AgentPhase, CHILD_ACTIVITY_LIMIT, ChildActiveTool,
+    ChildActivity, ChildActivityDetail, ChildActivityOutcome, ChildFileOperation, ChildOutcome,
+    ChildPhase, ChildProgress, ContextUsage, DividerNotice, InFlightToolCall, LlmRunStats,
+    NoticeLevel, QueuedTurn, ResumeTarget, RunCompletionMetrics, SessionActivity,
+    SessionRegistrySlice, SessionState, SessionSyncStatus, ShellCardState, ShellCardStatus,
+    ShellOutputLine, ShellStreamKind, TimelineItem, ToolCardStatus, TurnQueueState,
 };
 pub use ui_view::{
     ActiveOverlay, ApprovalChoice, ApprovalPromptState, DetailSource, PickerState, SceneState,

@@ -36,8 +36,16 @@ fn toggle_timeline_card(store: &mut AppStore, item_id: TimelineItemId) {
         if item.id() == item_id {
             match item {
                 TimelineItem::ThinkingBlock { collapsed, .. }
-                | TimelineItem::WebSearch { collapsed, .. }
-                | TimelineItem::ToolCallCard { collapsed, .. } => *collapsed = !*collapsed,
+                | TimelineItem::WebSearch { collapsed, .. } => *collapsed = !*collapsed,
+                TimelineItem::ToolCallCard {
+                    collapsed, status, ..
+                } => {
+                    *collapsed = !*collapsed;
+                    if let Some(child) = status.child_mut() {
+                        // A manual collapse suppresses the automatic recent-activity preview.
+                        child.auto_preview_suppressed = *collapsed;
+                    }
+                }
                 TimelineItem::ShellCard { card, .. } => card.collapsed = !card.collapsed,
                 TimelineItem::UserMessage { .. }
                 | TimelineItem::AssistantTurn { .. }

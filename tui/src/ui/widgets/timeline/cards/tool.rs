@@ -11,13 +11,14 @@ use vela_protocol::contracts::tool::{WORKER_TOOL, is_delegate_tool};
 use crate::config::UiLanguage;
 use crate::i18n;
 use crate::state::store::{
-    ChildPhase, ChildProgress, ShellCardState, ShellCardStatus, ShellStreamKind, TimelineItem,
-    ToolCardStatus,
+    ChildOutcome, ChildPhase, ChildProgress, ShellCardState, ShellCardStatus, ShellStreamKind,
+    TimelineItem, ToolCardStatus,
 };
 use crate::ui::theme::ThemePalette;
 
 use super::super::super::markdown::{mapped_spans, truncate_with_ellipsis, wrap_code_spans};
 use super::diff::visible_controls;
+use super::worker::{self, WorkerRender, format_worker_seconds};
 use super::{CardRenderCtx, format_duration_1dp, format_duration_2dp};
 
 const DIFF_EXPAND: &str = "▸";
@@ -47,6 +48,10 @@ impl ToolHeader<'_> {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the tool card header and worker/file/shell/plain dispatch share one duration pass"
+)]
 pub(super) fn render_tool_card_item(
     item: &TimelineItem,
     ctx: CardRenderCtx<'_>,
@@ -54,6 +59,7 @@ pub(super) fn render_tool_card_item(
     let TimelineItem::ToolCallCard {
         tool_name,
         args_summary,
+        task,
         detail_output,
         status,
         collapsed,
@@ -68,24 +74,49 @@ pub(super) fn render_tool_card_item(
         palette,
         ..
     } = ctx;
+    let child = status.child();
     let duration = match status {
         ToolCardStatus::Running { started_at, .. } => started_at.map(|start| {
-            let ms = ctx.now.saturating_duration_since(start).as_millis();
-            format_duration_1dp(u64::try_from(ms).unwrap_or(u64::MAX))
+            let end = child
+                .and_then(|progress| progress.finished_at)
+                .unwrap_or(ctx.now);
+            let ms = end.saturating_duration_since(start).as_millis();
+            if child.is_some() {
+                format_worker_seconds(u64::try_from(ms).unwrap_or(u64::MAX))
+            } else {
+                format_duration_1dp(u64::try_from(ms).unwrap_or(u64::MAX))
+            }
         }),
-        ToolCardStatus::Finished { duration, .. } => {
-            duration.map(|elapsed| match elapsed.as_millis() {
-                0 => "<1ms".to_owned(),
-                ms @ 1..=9 => format!("{ms}ms"),
-                ms => format_duration_2dp(u64::try_from(ms).unwrap_or(u64::MAX)),
-            })
-        }
+        ToolCardStatus::Finished { duration, .. } => duration.map(|elapsed| {
+            if child.is_some() {
+                format_worker_seconds(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+            } else {
+                match elapsed.as_millis() {
+                    0 => "<1ms".to_owned(),
+                    ms @ 1..=9 => format!("{ms}ms"),
+                    ms => format_duration_2dp(u64::try_from(ms).unwrap_or(u64::MAX)),
+                }
+            }
+        }),
     };
     let header = ToolHeader {
         name: tool_name,
-        status: tool_status(status, tool_name, language, palette),
+        status: tool_status(status, tool_name, child, language, palette),
         duration,
     };
+    if let Some(child) = child {
+        return worker::render(
+            WorkerRender {
+                header,
+                args_summary,
+                task: task.as_deref(),
+                detail_output: detail_output.as_deref(),
+                collapsed: *collapsed,
+                child,
+            },
+            ctx,
+        );
+    }
     if let Some(report) = item.report() {
         return super::filesystem::render(header, report, *collapsed, ctx);
     }
@@ -99,6 +130,9 @@ pub(super) fn render_tool_card_item(
         )
     });
     let mut lines = vec![render_header(header, args_summary, None, disclosure, ctx)];
+    if !collapsed && is_delegate_tool(tool_name) {
+        worker::push_task(&mut lines, task.as_deref(), ctx);
+    }
     if !collapsed && let Some(command) = command {
         append_shell_details(&mut lines, command, detail_output.as_deref(), ctx);
         return lines;
@@ -157,44 +191,76 @@ fn running_label<'a>(
 fn tool_status(
     status: &ToolCardStatus,
     tool_name: &str,
+    child: Option<&ChildProgress>,
     language: UiLanguage,
     palette: &ThemePalette,
 ) -> (Color, String) {
-    match status {
-        ToolCardStatus::Running { child, .. } => (
-            if tool_name == WORKER_TOOL {
-                palette.accent_approval
-            } else {
-                palette.accent_primary
-            },
-            running_label(language, tool_name, child.as_ref()).into_owned(),
-        ),
-        ToolCardStatus::Finished {
-            success: true,
-            advisory: Some(_),
-            ..
-        } => (
-            palette.accent_approval,
-            i18n::text(language, "timeline-tool-advisory").into_owned(),
-        ),
-        ToolCardStatus::Finished { success: true, .. } => (
-            palette.accent_success,
-            i18n::text(language, "timeline-tool-done").into_owned(),
-        ),
-        ToolCardStatus::Finished {
-            error_code: Some(vela_protocol::ModelErrorCode::ToolCancelled),
-            ..
-        } => (
+    match child.map(|progress| progress.outcome) {
+        Some(ChildOutcome::Failed) => (palette.accent_error, safe_error_label(status, language)),
+        Some(ChildOutcome::Cancelled) => (
             palette.fg_subtle,
             i18n::text(language, "timeline-tool-cancelled").into_owned(),
         ),
-        ToolCardStatus::Finished { error_code, .. } => (
-            palette.accent_error,
-            error_code.map_or_else(
-                || i18n::text(language, "timeline-tool-error").into_owned(),
-                |code| code.to_string(),
+        Some(ChildOutcome::Completed) => match status {
+            ToolCardStatus::Finished {
+                success: true,
+                advisory: Some(_),
+                ..
+            } => (
+                palette.accent_approval,
+                i18n::text(language, "timeline-tool-advisory").into_owned(),
             ),
-        ),
+            _ => (
+                palette.accent_success,
+                i18n::text(language, "timeline-tool-done").into_owned(),
+            ),
+        },
+        Some(ChildOutcome::Running) | None => match status {
+            ToolCardStatus::Running { .. } => (
+                if tool_name == WORKER_TOOL {
+                    palette.accent_approval
+                } else {
+                    palette.accent_primary
+                },
+                running_label(language, tool_name, child).into_owned(),
+            ),
+            ToolCardStatus::Finished {
+                success: true,
+                advisory: Some(_),
+                ..
+            } => (
+                palette.accent_approval,
+                i18n::text(language, "timeline-tool-advisory").into_owned(),
+            ),
+            ToolCardStatus::Finished { success: true, .. } => (
+                palette.accent_success,
+                i18n::text(language, "timeline-tool-done").into_owned(),
+            ),
+            ToolCardStatus::Finished {
+                error_code: Some(vela_protocol::ModelErrorCode::ToolCancelled),
+                ..
+            } => (
+                palette.fg_subtle,
+                i18n::text(language, "timeline-tool-cancelled").into_owned(),
+            ),
+            ToolCardStatus::Finished { error_code, .. } => (
+                palette.accent_error,
+                error_code.map_or_else(
+                    || i18n::text(language, "timeline-tool-error").into_owned(),
+                    |code| code.to_string(),
+                ),
+            ),
+        },
+    }
+}
+
+fn safe_error_label(status: &ToolCardStatus, language: UiLanguage) -> String {
+    match status {
+        ToolCardStatus::Finished {
+            error_code: Some(code),
+            ..
+        } if *code != vela_protocol::ModelErrorCode::ToolCancelled => code.to_string(),
+        _ => i18n::text(language, "timeline-tool-error").into_owned(),
     }
 }
 
@@ -212,7 +278,7 @@ pub(super) fn render_header(
         duration,
     } = header;
     if let Some(duration) = duration {
-        suffix.push_str(" · ");
+        suffix.push_str(if suffix.is_empty() { "" } else { " · " });
         suffix.push_str(&duration);
     }
     let available = width.saturating_sub(6 + disclosure.width());

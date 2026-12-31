@@ -32,6 +32,7 @@ pub(crate) fn publish_started(bus: &BusHandle, notice: &StartedNotice<'_>) {
             risk_level: notice.risk_level,
             args_summary: summarize_tool_arguments(notice.tool_name, notice.args),
             command: shell_command(notice.tool_name, notice.args).map(str::to_owned),
+            task: None,
         },
     );
     bus.publish_event(&evt);

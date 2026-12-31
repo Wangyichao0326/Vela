@@ -273,6 +273,7 @@ fn publish_sample_run_tree(
             risk_level: ToolRiskLevel::Mutating,
             args_summary: "sample.txt".to_owned(),
             command: None,
+            task: None,
         },
     ));
     bus.publish_event(&Envelope::new(

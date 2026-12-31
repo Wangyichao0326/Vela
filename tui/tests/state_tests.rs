@@ -5,6 +5,9 @@
 // workspace, only test functions are exempt from the length/complexity thresholds.
 #![allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 
+#[path = "state_tests/worker.rs"]
+mod worker;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
