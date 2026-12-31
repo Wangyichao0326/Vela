@@ -186,7 +186,7 @@ fn collect_run_metric_extras(
     metrics: &RunCompletionMetrics,
     language: UiLanguage,
 ) -> Vec<Cow<'static, str>> {
-    let mut segments = Vec::with_capacity(5);
+    let mut segments = Vec::with_capacity(3);
     if let Some(tps) = metrics.tps() {
         let formatted = format!("{tps:.1}");
         segments.push(i18n::format(
@@ -215,22 +215,6 @@ fn collect_run_metric_extras(
         )));
     }
     let usage = &metrics.llm.usage;
-    if let Some(ratio) = usage.cache_hit_ratio().filter(|&ratio| ratio > 0.0) {
-        let rate = format!("{:.0}", ratio * 100.0);
-        segments.push(i18n::format(
-            language,
-            "timeline-run-cache",
-            &[("rate", &rate)],
-        ));
-    }
-    if let Some(write_tokens) = usage.cache_write_tokens.filter(|&tokens| tokens > 0) {
-        let tokens = format_k(write_tokens);
-        segments.push(i18n::format(
-            language,
-            "timeline-run-cache-write",
-            &[("tokens", &tokens)],
-        ));
-    }
     if let Some(reasoning) = usage.reasoning_tokens.filter(|&tokens| tokens > 0) {
         let tokens = format_k(reasoning);
         let text = if let Some(ratio) = usage.reasoning_ratio() {

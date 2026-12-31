@@ -4266,7 +4266,7 @@ fn completed_run_renders_duration_and_tps_footer_in_both_languages()
 }
 
 #[test]
-fn run_metrics_renders_cache_and_reasoning_stats_and_truncates_gracefully()
+fn run_metrics_renders_reasoning_stats_and_omits_cache_stats_and_truncates_gracefully()
 -> Result<(), Box<dyn std::error::Error>> {
     use vela_tui::state::{LlmRunStats, RunCompletionMetrics};
 
@@ -4318,41 +4318,39 @@ fn run_metrics_renders_cache_and_reasoning_stats_and_truncates_gracefully()
     let mut visual =
         VisualRuntime::with_seed_and_origin(DEFAULT_STARFIELD_SEED, origin, ColorDepth::TrueColor);
     let (zh_buf, _) = render_to_buffer(100, 12, &store, &mut visual, origin);
-    assert!(
-        buffer_all_text(&zh_buf)
-            .contains("✓ 用时 5.0s · 100.0 tok/s · 缓存 75% · 写缓存 4.2k · 思考 1.2k (60%)")
-    );
+    let zh_text = buffer_all_text(&zh_buf);
+    assert!(zh_text.contains("✓ 用时 5.0s · 100.0 tok/s · 思考 1.2k (60%)"));
+    assert!(!zh_text.contains("缓存"));
     store.config.tui_config.ui.language = UiLanguage::English;
     let (en_buf, _) = render_to_buffer(100, 12, &store, &mut visual, origin);
-    assert!(
-        buffer_all_text(&en_buf)
-            .contains("✓ 5.0s · 100.0 tok/s · cache 75% · cache write 4.2k · think 1.2k (60%)")
-    );
+    let en_text = buffer_all_text(&en_buf);
+    assert!(en_text.contains("✓ 5.0s · 100.0 tok/s · think 1.2k (60%)"));
+    assert!(!en_text.contains("cache"));
     let en_row = (1..en_buf.area.height)
         .find(|&row| buffer_row_text(&en_buf, row).contains("think 1.2k (60%)"))
         .ok_or("missing English metrics row")?;
     // 100-col centered viewport ends its 88-col reading column at col 94.
     assert_eq!(buffer_row_text(&en_buf, en_row).trim_end().width(), 94);
 
-    // 40 cols leave a 32-col budget: the cache segment stays, cache write and think drop.
+    // 40 cols leave a 32-col budget: duration and tps stay, think drops.
     let (mid_buf, _) = render_to_buffer(40, 12, &store, &mut visual, origin);
     let mid_text = buffer_all_text(&mid_buf);
-    assert!(mid_text.contains("✓ 5.0s · 100.0 tok/s · cache 75%"));
-    assert!(!mid_text.contains("cache write") && !mid_text.contains("think"));
+    assert!(mid_text.contains("✓ 5.0s · 100.0 tok/s"));
+    assert!(!mid_text.contains("cache") && !mid_text.contains("think"));
 
-    // 36 cols shrink the budget to 28, which no longer fits the cache segment either.
+    // 36 cols shrink the budget further; only duration and tps remain.
     let (narrow_buf, _) = render_to_buffer(36, 12, &store, &mut visual, origin);
     let narrow_row = (1..narrow_buf.area.height)
         .find(|&row| buffer_row_text(&narrow_buf, row).contains("✓ 5.0s · 100.0 tok/s"))
         .ok_or("missing narrow metrics row")?;
     let narrow_row_text = buffer_row_text(&narrow_buf, narrow_row);
-    assert!(!narrow_row_text.contains("cache 75%"));
+    assert!(!narrow_row_text.contains("cache") && !narrow_row_text.contains("think"));
     assert!(
         narrow_row_text.trim_end().width() <= 36,
         "narrow metrics row must stay inside the viewport: {narrow_row_text:?}"
     );
 
-    // A zero cache read hides the 0% segment.
+    // A zero cache read never renders a cache segment.
     push_metrics(
         &mut store,
         RunCompletionMetrics {
@@ -4453,12 +4451,13 @@ fn run_metrics_renders_cost_formatting_and_truncates_after_cost()
     };
 
     let full = render_cost(&mut store, &mut visual, 100, Some(53_000), false);
-    assert!(full.contains("✓ 5.0s · 100.0 tok/s · $0.053 · cache 75%"));
+    assert!(full.contains("✓ 5.0s · 100.0 tok/s · $0.053"));
+    assert!(!full.contains("cache"));
 
-    // 40 cols leave a 36-col budget: cost stays right after tok/s while cache drops.
+    // 40 cols leave a 36-col budget: cost stays right after tok/s.
     let narrow = render_cost(&mut store, &mut visual, 40, Some(53_000), false);
     assert!(narrow.contains("✓ 5.0s · 100.0 tok/s · $0.053"));
-    assert!(!narrow.contains("cache 75%"));
+    assert!(!narrow.contains("cache"));
 
     assert!(render_cost(&mut store, &mut visual, 100, Some(53_000), true).contains("~$0.053"));
     assert!(render_cost(&mut store, &mut visual, 100, Some(42), false).contains("<$0.0001"));
@@ -4467,7 +4466,7 @@ fn run_metrics_renders_cost_formatting_and_truncates_after_cost()
     assert!(render_cost(&mut store, &mut visual, 100, Some(9_999), false).contains("$0.01"));
     assert!(render_cost(&mut store, &mut visual, 100, Some(999_999), false).contains("$1 "));
     assert!(render_cost(&mut store, &mut visual, 100, Some(1_250_000), false).contains("$1.25"));
-    assert!(render_cost(&mut store, &mut visual, 100, Some(0), false).contains("· $0 ·"));
+    assert!(render_cost(&mut store, &mut visual, 100, Some(0), false).contains("100.0 tok/s · $0"));
     assert!(!render_cost(&mut store, &mut visual, 100, None, false).contains('$'));
     Ok(())
 }
